@@ -1,0 +1,79 @@
+# Flag Reaper — self-hosted Flagsmith (open-source / community edition)
+#
+# Brings up the official `flagsmith/flagsmith` all-in-one image (API + UI + realtime)
+# backed by PostgreSQL and Redis. The container always listens on :8000 internally;
+# the HOST port is configurable so it doesn't clash with other local apps.
+#
+#   HOST port:  override with  FLAGSMITH_PORT=8000  (default here is 8080)
+#   Web UI:     http://localhost:<FLAGSMITH_PORT>
+#   REST API:   http://localhost:<FLAGSMITH_PORT>/api/v1/
+#   Swagger:    http://localhost:<FLAGSMITH_PORT>/api/v1/docs/
+#
+# Bring up:   docker compose up -d --build
+# Status:     docker compose ps
+# Down:       docker compose down      (keeps the pgdata volume)
+# Wipe all:   docker compose down -v   (also deletes the DB + media volumes)
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      # dev sandbox: trust local/bridge connections (Flagsmith's own dev compose
+      # does the same). Without this, a clean data-dir init writes a
+      # `scram-sha-256` catch-all rule and the bridge connection fails auth.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redisdata:/data
+
+  flagsmith:
+    image: flagsmith/flagsmith:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    ports:
+      - "${FLAGSMITH_PORT:-8080}:8000"
+    environment:
+      # --- database (this image reads DATABASE_URL; POSTGRES_* are ignored) ---
+      DATABASE_URL: postgres://postgres:***@postgres:5432/postgres
+      # --- redis (cache / realtime / queue) ---
+      REDIS_URL: redis://redis:6379
+      # --- behaviour ---
+      LOG_LEVEL: INFO
+      LIVE_UPDATE_DISABLED: "true"        # no websocket realtime in this env
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1"   # the image reads DJANGO_ALLOWED_HOSTS (a list)
+      ALLOW_ADMIN_REGISTRATION: "true"    # first signup creates the org admin
+      FLAGSMITH_ANALYTICS: "false"        # no product telemetry
+    volumes:
+      - media:/data
+    healthcheck:
+      # /api/v1/auth/ answers 401 JSON when the API is up (no creds needed).
+      # /api/v1/health/ falls through to the SPA in v3.13, so use auth/.
+      test: ["CMD-SHELL", "python -c \"import urllib.request,urllib.error,sys\ntry:\n r=urllib.request.urlopen('http://localhost:8000/api/v1/auth/',timeout=5); sys.exit(0)\nexcept urllib.error.HTTPError as e:\n sys.exit(0 if e.code in (401,403) else 1)\nexcept Exception:\n sys.exit(1)\""]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 60s
+
+volumes:
+  pgdata:
+  redisdata:
+  media:
+

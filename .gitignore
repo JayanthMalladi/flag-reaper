@@ -1,0 +1,23 @@
+# --- secrets / local config (NEVER commit) ---
+.env
+.env.*
+!.env.example
+
+# --- docker named volume bind-mounts / media artifacts ---
+media/
+*.sqlite3
+
+# --- python / tooling ---
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# --- editor / OS noise ---
+.idea/
+.vscode/
+.DS_Store
+
+# --- notes scratch (raw API captures may contain keys) ---
+notes/_raw/
