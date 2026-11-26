@@ -28,14 +28,14 @@ from typing import Dict, List, Optional, Sequence
 __all__ = [
     "REPO_NAME", "reap_branch_name", "summary_table", "pr_body",
     "parse_test_summary", "test_summary_compact",
-    "gh", "gh_owner", "ensure_repo", "sync_mirror", "open_reap_pr",
+    "gh", "gh_owner", "ensure_repo", "prepare_pr", "open_reap_pr",
 ]
 
 #: The private demo repo (ground truth: create it private, flip at submission).
 REPO_NAME = "flag-reaper-demo-shop"
 
 #: Local git mirror of the demo repo (gitignored).
-MIRROR_REL = Path(".pr_mirror") / "demo-shop"
+MIRROR_REL = Path(".pr_mirror") / "shop"
 
 
 # ------------------------------------------------------------------ pure helpers
@@ -101,9 +101,14 @@ exactly as before (the surviving branch's value is now hardcoded).
 """
 
 
-def parse_test_summary(text: str, lang: str) -> dict:
+def parse_test_summary(text: str, lang: str, returncode: Optional[int] = None) -> dict:
     """Parse a pytest / node --test summary tail into
-    ``{passed, skipped, failed, ok}``."""
+    ``{passed, skipped, failed, ok}``.
+
+    ``ok`` prefers explicit counts; when the tail has no counts (e.g. pytest
+    captured under -q shows only dots) it falls back to the process
+    ``returncode`` (0 = green).
+    """
     out = {"passed": 0, "skipped": 0, "failed": 0, "ok": False}
     if lang == "py":
         m = re.search(r"(\d+) passed", text)
@@ -114,7 +119,10 @@ def parse_test_summary(text: str, lang: str) -> dict:
             out["skipped"] = int(s.group(1))
         f = re.search(r"(\d+) failed", text)
         out["failed"] = int(f.group(1)) if f else 0
-        out["ok"] = out["failed"] == 0 and out["passed"] > 0
+        if out["failed"] == 0 and out["passed"] == 0 and returncode is not None:
+            out["ok"] = returncode == 0          # dot-only tail: trust the exit code
+        else:
+            out["ok"] = out["failed"] == 0 and out["passed"] > 0
     else:  # node --test
         m = re.search(r"# pass (\d+)", text)
         out["passed"] = int(m.group(1)) if m else 0
@@ -125,7 +133,9 @@ def parse_test_summary(text: str, lang: str) -> dict:
 
 
 def test_summary_compact(parsed: dict) -> str:
-    """'17/17' or '15/15+1s' (skipped appended)."""
+    """'17/17' or '15/15+1s'; 'ok' when only the exit code was captured."""
+    if not parsed.get("passed") and not parsed.get("failed"):
+        return "ok" if parsed.get("ok") else "FAIL"
     base = f"{parsed['passed']}/{parsed['passed'] + parsed['failed']}"
     if parsed.get("skipped"):
         base += f"+{parsed['skipped']}s"
@@ -163,10 +173,14 @@ def ensure_repo(repo_root: Path, private: bool = True) -> str:
     """Create the private demo repo if it does not exist; return owner/name."""
     owner = gh_owner()
     repo = f"{owner}/{REPO_NAME}"
-    proc = subprocess.run(["gh", "repo", "view", repo, "-q", ".private"],
+    proc = subprocess.run(["gh", "repo", "view", repo, "--json", "isPrivate"],
                           capture_output=True, text=True, timeout=60)
     if proc.returncode == 0:
-        priv = (proc.stdout or "").strip() == "true"
+        import json
+        try:
+            priv = json.loads(proc.stdout or "{}").get("isPrivate", True)
+        except json.JSONDecodeError:
+            priv = True
         if private and not priv:
             raise RuntimeError(f"{repo} exists but is not private; refusing")
         return repo
@@ -203,17 +217,18 @@ def _archive_baseline(repo_root: Path, ws: Path) -> None:
     ws.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(arch.stdout)) as tf:
         for m in tf.getmembers():
-            # strip the leading demo-app/ component
-            if not m.name.startswith("demo-app"):
+            # strip the leading demo-app/ component (keep the rest RELATIVE —
+            # on Windows a leading '/' in the joined path would resolve to the
+            # drive root, so the remainder must never be absolute).
+            parts = m.name.split("/", 1)
+            if parts[0] != "demo-app" or len(parts) < 2 or not parts[1]:
                 continue
-            m.name = m.name[len("demo-app"):]
-            if not m.name:
-                continue
+            m.name = parts[1]
             if m.isdir():
-                Path(ws, m.name).mkdir(parents=True, exist_ok=True)
+                (ws / m.name).mkdir(parents=True, exist_ok=True)
             elif m.isfile():
                 data = tf.extractfile(m)
-                dest = Path(ws, m.name)
+                dest = ws / m.name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(data.read() if data else b"")
 
@@ -228,15 +243,19 @@ def prepare_pr(repo_root: Path, demo_app: Path, repo: str, branch: str,
     """
     mirror = _mirror_dir(repo_root)
     mirror.mkdir(parents=True, exist_ok=True)
-    ws = mirror / "demo-shop"
+    ws = mirror
     src_url = f"https://github.com/{repo}.git"
 
     if not (ws / ".git").exists():
-        subprocess.run(["git", "clone", src_url, "demo-shop"], cwd=str(mirror),
+        subprocess.run(["git", "init", "-b", "main", str(ws)],
                        capture_output=True, text=True, timeout=180)
         _git(["config", "user.email", "flag-reaper@local"], ws)
         _git(["config", "user.name", "Flag Reaper"], ws)
-    _git(["remote", "set-url", "origin", src_url], ws)
+    # origin: add if fresh, re-point if it already exists
+    add = subprocess.run(["git", "remote", "add", "origin", src_url],
+                         cwd=str(ws), capture_output=True, text=True)
+    if add.returncode != 0:
+        _git(["remote", "set-url", "origin", src_url], ws)
     _git(["fetch", "origin"], ws, check=False)
 
     # main: pristine baseline

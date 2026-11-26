@@ -284,23 +284,23 @@ def _run_demo_app_tests(repo_root: Path, timeout: int = 600) -> Dict[str, dict]:
         cwd=str(repo_root), capture_output=True, text=True, timeout=timeout)
     py_tail = (py_proc.stdout or py_proc.stderr or "").strip().splitlines()
     py_tail = "\n".join(py_tail[-4:])
-
     ts_dir = demo
     if not (ts_dir / "node_modules").exists():
-        subprocess.run(["npm", "install", "--no-audit", "--no-fund"],
+        subprocess.run("npm install --no-audit --no-fund", shell=True,
                        cwd=str(ts_dir), capture_output=True, text=True,
                        timeout=timeout)
     ts_out = ""
-    tsc = subprocess.run(["npx", "tsc", "-p", "tsconfig.json"], cwd=str(ts_dir),
+    tsc = subprocess.run("npx tsc -p tsconfig.json", shell=True, cwd=str(ts_dir),
                          capture_output=True, text=True, timeout=timeout)
     if tsc.returncode != 0:
         ts_out = f"tsc failed:\n{tsc.stderr[:500]}"
     else:
-        node = subprocess.run(["node", "--test", "tests/shop.test.js"], cwd=str(ts_dir),
-                              capture_output=True, text=True, timeout=timeout)
+        node = subprocess.run("node --test tests/shop.test.js", shell=True,
+                              cwd=str(ts_dir), capture_output=True, text=True,
+                              timeout=timeout)
         ts_out = node.stdout or ""
     return {"ts": parse_test_summary(ts_out, "ts"),
-            "py": parse_test_summary(py_tail, "py")}
+            "py": parse_test_summary(py_tail, "py", returncode=py_proc.returncode)}
 
 
 def _archive_feature(client, feature_id):
