@@ -1,38 +1,27 @@
-"""TypeScript reaper — pure string transforms, no parser dependency.
+"""TypeScript reaper — pure line-oriented string transforms, no parser dep.
 
-reap_ts(source_text, code_name, inline_value) rewrites the three canonical
-flag patterns from CONTRACT.md ("Concrete pattern examples") and inlines the
-flag value per the "Reap semantics" section:
+reap_ts(source_text, code_name, inline_value) rewrites the three canonical flag
+patterns from CONTRACT.md ("Concrete pattern examples") and inlines the value
+per "Reap semantics":
 
-    1. if/else   `if (flags["F"]) { A } else { B }`
-                 -> keep the taken branch (A when inline_value, else B),
-                    drop the other. Single canonical line; result keeps the
-                    taken statement on the same line.
-    2. ternary   `x = flags["F"] ? A : B`
-                 -> pick the chosen operand (A when true, B when false).
-    3. early-return  `if (!flags["F"]) { return X; }   // fall-through Y`
-                 -> flag ON  (inline true):  the guard never fires — the
-                    whole guard line is removed and the fall-through kept.
-                    flag OFF (inline false): the guard always fires — the
-                    guard line becomes `return X;` and the dead
-                    fall-through up to the enclosing function's closing
-                    brace is removed.
+    1. if/else   `if (F) { A } else { B }`        (single-line OR multi-line block)
+                 -> keep the taken branch's body, drop the other + scaffolding.
+    2. ternary   `x = F ? A : B`
+                 -> pick the chosen operand.
+    3. early-return guard  `if (!F) { return X; } // fall-through`
+                 -> flag ON  (inline true):  guard never fires — remove the whole
+                    guard block, keep the fall-through.
+                 -> flag OFF (inline false): guard always fires — keep the guard
+                    body (dedented to the guard's indent) and drop the dead
+                    fall-through up to the enclosing scope's close.
 
-Any remaining bare reference (`const on = flags["F"];`) is inlined to the
-literal `true`/`false`.
+Any remaining bare reference (`const on = flags["F"]`) is inlined to the literal
+`true`/`false` in a final pass.
 
-Approach / why churn stays zero: line-oriented, regex-anchored on the exact
-canonical shapes (double- or single-quoted flag code name, single-line
-statement bodies as in the demo-app). Lines that do not match any pattern
-pass through byte-identical, so `git diff` after reaping shows only the
-dead-branch removal + inlining. Idempotence is by construction: pass 1
-collapses the matched shapes (rewriting only lines that contain the flag
-reference); pass 2 inlines any remaining bare reference; a second run then
-finds zero references for this flag and returns the input unchanged.
-
-Deliberate scope: multi-line branch bodies are NOT collapsed (a formatter
-can trim `if (true) { ... }` shells later); the canonical demo-app shapes
-are single-line, which is what the no-churn done-definition covers.
+Churn guarantee: only lines inside a reaped flag region are rewritten; every
+other line passes through byte-identical, so `git diff` after a reap shows only
+the dead branch removed (+ inlining / dedent of the survivor). Idempotence: after
+one reap the flag has zero refs, so a second run is a no-op.
 """
 import re
 
@@ -47,51 +36,36 @@ def reap_ts(source_text: str, code_name: str, inline_value: bool) -> str:
 
 
 def _ref_regex(code_name: str) -> str:
-    """Regex matching flags["<code>"] or flags['<code>'] in TS source.
-
-    Group-free (a quote character class, no `|` alternation) so callers can
-    wrap it in their own literal parens without unbalancing the pattern.
-    """
+    """Group-free regex matching flags["<code>"] or flags['<code>']."""
     n = re.escape(code_name)
-    q = '["' + "'" + ']'   # character class matching a double or single quote
+    q = '[\"' + "'" + ']'
     return r'flags\[' + q + n + q + r'\]'
 
 
 def _collapse(lines, ref, value):
-    """Rewrite the three canonical shapes in place (mutates `lines`)."""
-    # if/else (canonical, single line):  if (F) { A } else { B }
-    # early-return guard:                if (!F) { return X; }  // comment
-    # `ref` is group-free (a character class for the quote); the literal
-    # parens of the if-condition are escaped so they stay balanced.
-    if_re = re.compile(
-        r'^(\s*)if\s*\((!?)' + ref + r'\)\s*\{([^{}]*)\}'
+    single_if = re.compile(
+        r'^(\s*)if\s*\(\s*(!?)' + ref + r'\s*\)\s*\{([^{}]*)\}'
         r'(?:\s*else\s*\{([^{}]*)\})?\s*(?://.*)?$')
-    # canonical one-line ternary:  x = F ? A : B;
+    block_if = re.compile(r'^(\s*)if\s*\(\s*(!?)' + ref + r'\s*\)\s*\{\s*$')
+    else_open = re.compile(r'^(\s*)\}\s*else\s*\{\s*$')
+    bare_close = re.compile(r'^\s*\}\s*$')
     tern_re = re.compile(r'^(\s*)(.*?)' + ref + r'\s*\?([^:]*):\s*([^;]*?)(;?)\s*$')
 
     i = 0
     while i < len(lines):
-        m = if_re.match(lines[i])
-        if m:
-            indent, neg, body_a, body_b = m.groups()
-            taken = (not value) if neg else value   # does the if-statement run?
-            a = body_a.strip()
-            if body_b:
-                # 1) if/else: keep the taken branch, drop the other.
-                lines[i] = f'{indent}{a}' if taken else f'{indent}{body_b.strip()}'
-            elif not taken:
-                # 3) early-return guard, flag ON: guard never fires — remove
-                # the guard line (and its trailing comment), keep the
-                # fall-through.
-                del lines[i]
-            else:
-                # 3) early-return guard, flag OFF: guard always fires — the
-                # fall-through is dead. Keep the return, drop the body.
-                end = _ts_body_end(lines, i)
-                lines[i] = f'{indent}{a}'
-                if end is not None:
-                    del lines[i + 1:end]
+        s = single_if.match(lines[i])
+        if s:
+            indent, neg, body_a, body_b = s.groups()
+            taken = (not value) if neg else value
+            _do_single(lines, i, indent, taken, body_a, body_b)
             i += 1
+            continue
+
+        bo = block_if.match(lines[i])
+        if bo:
+            _do_block(lines, i, bo.group(1), bo.group(2),
+                      else_open, bare_close, value)
+            i = 0  # region changed; rescan
             continue
 
         t = tern_re.match(lines[i])
@@ -106,13 +80,57 @@ def _collapse(lines, ref, value):
     return lines
 
 
-def _ts_body_end(lines, start):
-    """Index of the line holding the enclosing scope's closing brace.
+def _do_single(lines, i, indent, taken, body_a, body_b):
+    """Collapse a single-line if/else or guard (original semantics)."""
+    a = body_a.strip()
+    if body_b is not None:
+        lines[i] = f'{indent}{a}' if taken else f'{indent}{body_b.strip()}'
+    elif not taken:
+        del lines[i]                                   # guard never fires
+    else:
+        end = _ts_body_end(lines, i)                    # guard always fires
+        lines[i] = f'{indent}{a}'
+        if end is not None:
+            del lines[i + 1:end]
 
-    The matched line is brace-balanced (net 0), so track running depth from
-    it: the first line that takes depth negative closes the function body.
-    Returns None when no close is found (nothing is dropped — safe, no churn).
-    """
+
+def _do_block(lines, i, indent, neg, else_open, bare_close, value):
+    """Collapse a multi-line `if (F) { ... }` block, with optional `} else {`."""
+    taken = (not value) if neg else value
+    j = i + 1
+    while j < len(lines) and not (else_open.match(lines[j]) or bare_close.match(lines[j])):
+        j += 1
+    then_body = lines[i + 1:j]
+    if else_open.match(lines[j]):
+        k = j + 1
+        while k < len(lines) and not bare_close.match(lines[k]):
+            k += 1
+        else_body = lines[j + 1:k]
+        chosen = _dedent(then_body if taken else else_body, indent)
+        lines[i:k + 1] = chosen
+    elif taken:
+        end = _ts_body_end(lines, i)
+        hi = end if end is not None else j + 1
+        lines[i:hi] = _dedent(then_body, indent)
+    else:
+        lines[i:j + 1] = []
+
+
+def _dedent(lines_, target_indent: str):
+    """Re-indent each line's content to `target_indent`; trim edge blank lines."""
+    out = []
+    for ln in lines_:
+        s = ln.strip()
+        out.append(target_indent + s if s else '')
+    while out and not out[0]:
+        out.pop(0)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def _ts_body_end(lines, start):
+    """Index of the line closing the enclosing scope (running depth from `start`)."""
     depth = 0
     for j in range(start, len(lines)):
         depth += lines[j].count('{') - lines[j].count('}')

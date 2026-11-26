@@ -143,16 +143,21 @@ def reap(env: dict, repo_root: Path, seeded_name: str,
     files = scan_flag_refs_by_file(demo, f.code_name, f.name, exclude_files=_EXCLUDE_FILES)
     rewritten = 0
     for path in sorted(files):
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
+        # Preserve the file's own line endings so the diff shows ONLY the removed
+        # branch — never a whole-file CRLF<->LF translation.
+        is_crlf = b"\r\n" in raw
+        text = raw.decode("utf-8").replace("\r\n", "\n")   # normalise for the codemod
         if path.suffix == ".ts" or (path.suffix == "" and _looks_ts(path)):
             new = reap_ts(text, f.code_name, inline_value)
         elif path.suffix == ".py":
             new = reap_py(text, f.code_name, inline_value)
         else:
             continue  # non-code hit (e.g. a doc string) — leave byte-identical
-        if new != text and not dry_run:
-            path.write_text(new, encoding="utf-8")
         if new != text:
+            new_text = "\r\n".join(new.split("\n")) if is_crlf else new
+            if not dry_run:
+                path.write_bytes(new_text.encode("utf-8"))
             print(f"  {'[dry] ' if dry_run else ''}reaped {path.relative_to(repo_root)}")
             rewritten += 1
 
