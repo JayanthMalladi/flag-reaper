@@ -7,3 +7,4 @@ Prompt A" wins). Commits: 890b547 (ground-truth sync). Baseline green: 101 py + 
 ## 2026-11-26 (Prompt C+D unattended window)
 14:35 | setup | done | 101 py + 17 ts | synced HERMES_BUILD.md to root ground truth (commit 890b547); .env has FLAGSMITH_HOST/keys (no FLAGSMITH_URL yet — added in step 0); gh auth OK (JayanthMalladi, private repo allowed); Flagsmith up :8080
 14:36 | step 0 snapshots.py + FLAGSMITH_URL + 401-refresh + --db-url | in progress | — | sqlite stable-since store wired into `scan`; no backdating (record-then-report)
+15:40 | step 1 pr.py + reap --pr | done | reaper 60 py + 17 ts | pr.py 11 unit tests; live PR demo next
