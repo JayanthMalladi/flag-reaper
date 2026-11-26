@@ -1,0 +1,9 @@
+# STATUS.md — unattended build log (coordinator reads every 15 min)
+
+Format: `HH:MM IST | step | done/blocked | test counts | note`
+Ground truth: `D:/hermes/toggle-wars/HERMES_BUILD.md` (Prompt C+D section; "Changes after
+Prompt A" wins). Commits: 890b547 (ground-truth sync). Baseline green: 101 py + 17 ts.
+
+## 2026-11-26 (Prompt C+D unattended window)
+14:35 | setup | done | 101 py + 17 ts | synced HERMES_BUILD.md to root ground truth (commit 890b547); .env has FLAGSMITH_HOST/keys (no FLAGSMITH_URL yet — added in step 0); gh auth OK (JayanthMalladi, private repo allowed); Flagsmith up :8080
+14:36 | step 0 snapshots.py + FLAGSMITH_URL + 401-refresh + --db-url | in progress | — | sqlite stable-since store wired into `scan`; no backdating (record-then-report)

@@ -67,14 +67,21 @@ def login_token(base_url: str, email: str, password: str, timeout: float = 20.0)
 
 
 def make_client(env: dict) -> FlagsmithClient:
-    base = env.get("FLAGSMITH_HOST", "http://localhost:8080")
+    # Ground truth: FLAGSMITH_URL from .env wins; never a hard-coded port.
+    base = (env.get("FLAGSMITH_URL")
+            or env.get("FLAGSMITH_HOST")
+            or "http://localhost:8080")
     pid = int(env.get("PROJECT_ID") or env.get("PROJECT_ENV") or 1)
     email = env.get("ADMIN_EMAIL", "")
     password = env.get("ADMIN_PASSWORD", "")
     if not (email and password):
         raise SystemExit("ADMIN_EMAIL/ADMIN_PASSWORD missing from .env")
     token = login_token(base, email, password)
-    return FlagsmithClient(base, admin_token=token, project_id=pid)
+    c = FlagsmithClient(base, admin_token=token, project_id=pid)
+    # Refresh the admin token on a 401 (ground truth auth rule): the seam is a
+    # zero-arg callable that logs back in and returns a fresh token.
+    c.set_login(lambda: login_token(base, email, password))
+    return c
 
 
 # ------------------------------------------------------------------ scan
@@ -86,29 +93,79 @@ def _ordered(seeded: List[str]) -> List[str]:
     return known + unknown
 
 
-def scan(env: dict, repo_root: Path, print_fn=print) -> int:
-    """Print `<seeded_name>  <CLASS>  (refs=N)` for every seeded flag.
+def scan(env: dict, repo_root: Path, print_fn=print,
+         stale_days: Optional[int] = None, db_url: Optional[str] = None,
+         no_snapshot: bool = False) -> int:
+    """Print one line per seeded flag:
+    `<name>  <CLASS>  refs=N [stable since ts (Dd) | unknown] [STALE]`.
 
-    Done-def: against a seeded demo-shop project, prints the 6 CONTRACT classes.
-    Returns the number of flags scanned.
+    Done-def: against a seeded demo-shop project, prints the 6 CONTRACT
+    classes. Every scan also records the observed state per environment in
+    the sqlite snapshot store (no backdating: the first observation starts
+    the run), which is the OSS workaround for the empty audit API; when
+    ``--db-url`` is given, audit rows are additionally pulled read-only
+    straight out of the self-hosted Postgres.
     """
+    from reaper.snapshots import SnapshotStore
+
     client = make_client(env)
     demo = repo_root / _DEMO_REL
+    if stale_days is None:
+        stale_days = int(env.get("STALE_DAYS", "0"))
     client.environments()  # prime the env->api_key map used by feature_states
     features = client.features()
+
+    store = SnapshotStore() if not no_snapshot else None
+
+    # Optional read-only direct-DB audit (self-hosted Postgres only).
+    audit_lines = []
+    if db_url:
+        from reaper.flagsmith_client import audit_entries_from_dburl
+        rows = audit_entries_from_dburl(db_url, client.project_id, limit=20)
+        audit_lines = [f"audit[{e.id}] {e.created_date} {e.description}" for e in rows]
+        if not rows:
+            audit_lines = ["audit(--db-url: no rows / unreachable — best-effort)"]
+
     seen = []
     for f in features:
         states = client.feature_states(f.id)
         refs = scan_flag_refs(demo, f.code_name, f.name, exclude_files=_EXCLUDE_FILES)
-        cls = classify(f, states, refs)
-        print_fn(f"{f.name}  {cls.value}  (refs={refs})")
+        cls = classify(f, states, refs, stale_days=stale_days)
+        stable_txt = "unknown"
+        if store is not None:
+            days = store.days_stable(f.id, states)
+            if days is not None:
+                since = store.stable_since(f.id, states)
+                stable_txt = f"stable {since.isoformat() if since else '?'} ({days}d)"
+            store.record([(f.id, f.name, states)])
+        stale_flag = cls in (Class.ROLLED_OUT, Class.DEAD, Class.ACTIVE) \
+            and refs > 0 and _is_stale_report(store, f.id, states, stale_days)
+        suffix = " [STALE]" if stale_flag else ""
+        print_fn(f"{f.name}  {cls.value}  (refs={refs})  [{stable_txt}]{suffix}")
         seen.append(f.name)
     # If a canonical flag was seeded but the feature row is gone, still show it as UNUSED
     for name in _CANONICAL_SEEDED_ORDER:
         if name not in seen:
             print_fn(f"{name}  UNUSED  (refs=0, not in project)")
+    if audit_lines:
+        for ln in audit_lines[:5]:
+            print_fn(f"{ln}")
+    if store is not None:
+        store.close()
     client.close()
     return len(features)
+
+
+def _is_stale_report(store, feature_id, states, stale_days: int) -> bool:
+    """A reaped-class flag with refs is *stale* when its stable run predates
+    now - stale_days. At the demo's 0-day threshold everything is fresh."""
+    if stale_days <= 0 or store is None:
+        return False
+    from datetime import datetime, timezone
+    since = store.stable_since(feature_id, states)
+    if since is None:
+        return False
+    return (datetime.now(timezone.utc) - since).days >= stale_days
 
 
 # ------------------------------------------------------------------ reap
@@ -206,6 +263,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="flag-reaper")
     sub = ap.add_subparsers(dest="cmd")
     p_scan = sub.add_parser("scan", help="print the class for every seeded flag")
+    p_scan.add_argument("--stale-days", type=int, default=None,
+                       help="stale threshold in days (default: $STALE_DAYS or 0)")
+    p_scan.add_argument("--db-url", default=None,
+                       help="read-only Postgres DSN for the real audit log "
+                            "(self-hosted Track-3 adapter)")
+    p_scan.add_argument("--no-snapshot", action="store_true",
+                       help="do not record this scan in the sqlite snapshot store")
     p_reap = sub.add_parser("reap", help="inline+collapse a rolled_out/dead flag")
     p_reap.add_argument("seeded_name")
     p_reap.add_argument("--keep", action="store_true",
@@ -218,7 +282,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     repo_root = Path(__file__).resolve().parents[1]
 
     if args.cmd == "scan":
-        scan(env, repo_root)
+        scan(env, repo_root, stale_days=args.stale_days,
+             db_url=args.db_url, no_snapshot=args.no_snapshot)
     elif args.cmd == "reap":
         reap(env, repo_root, args.seeded_name, archive=not args.keep, dry_run=args.dry_run)
     else:

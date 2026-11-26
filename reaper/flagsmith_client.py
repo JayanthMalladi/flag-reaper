@@ -39,6 +39,7 @@ import httpx
 __all__ = [
     "FlagsmithClient", "Feature", "Environment", "AuditEntry",
     "snake_to_camel", "audit_entries_from_postgres", "AUDIT_PSQL_SQL",
+    "audit_entries_from_dburl",
 ]
 
 # --------------------------------------------------------------------- mapping
@@ -208,6 +209,81 @@ def audit_entries_from_postgres(project_id: int, limit: int = 50) -> List[AuditE
 _audit_db_helper = audit_entries_from_postgres
 
 
+# ------------------------------------------------- read-only --db-url audit adapter
+
+#: GUC string that forces the whole session read-only (the adapter never
+#: writes; it only ever reads ``audit_auditlog``).
+_DBURL_READONLY_OPTS = "options=-c%20default_transaction_read_only=on"
+
+_DBURL_SELECT = (
+    "select id, to_char(created_date at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS'), "
+    "coalesce(description, '') from audit_auditlog "
+    "where project_id = ? order by id desc limit ?"
+)
+
+
+def _dburl_connect(db_url: str, options: Optional[str] = None,
+                   connect_timeout: int = 10):
+    """Connect to the self-hosted Postgres READ-ONLY (psycopg2).
+
+    The connection string carries the read-only GUC so the adapter cannot
+    mutate Flagsmith data. ``connect_timeout`` bounds the wait. Returns a
+    psycopg2 connection; raises when the DB is unreachable (callers treat
+    that as best-effort []).
+    """
+    import psycopg2
+
+    url = db_url
+    if options:
+        sep = "&" if "?" in url else "?"
+        url = url + sep + options
+    conn = psycopg2.connect(url, connect_timeout=connect_timeout)
+    conn.autocommit = True
+    return conn
+
+
+def audit_entries_from_dburl(db_url: str, project_id: int,
+                             limit: int = 50) -> List[AuditEntry]:
+    """Read real audit rows directly from the self-hosted Postgres (READ-ONLY).
+
+    The documented third source for "days since last change" (HERMES_BUILD.md
+    "Changes after Prompt A", item 2.3): only self-hosters can do this, so it
+    is behind the ``--db-url`` flag and opens a read-only connection
+    (``default_transaction_read_only=on``). Best-effort: any connection or
+    query error yields ``[]`` (never raises) so the CLI degrades gracefully.
+
+    The connect function is the module-level seam ``_dburl_connect`` — unit
+    tests monkeypatch it (no live postgres required).
+    """
+    try:
+        conn = _dburl_connect(db_url, options=_DBURL_READONLY_OPTS)
+    except Exception:
+        return []
+    try:
+        cur = conn.cursor()
+        cur.execute(_DBURL_SELECT, (int(project_id), int(limit)))
+        out: List[AuditEntry] = []
+        while True:
+            rows = cur.fetchmany(200)
+            if not rows:
+                break
+            for rid, ts, desc in rows:
+                try:
+                    out.append(AuditEntry(id=int(rid), created_date=str(ts or ""),
+                                          description=str(desc or ""),
+                                          project=int(project_id)))
+                except (TypeError, ValueError):
+                    continue
+        return out
+    except Exception:
+        return []
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------------- client
 
 class FlagsmithClient:
@@ -225,8 +301,17 @@ class FlagsmithClient:
         self._envs_by_id: Optional[Dict[int, Environment]] = None
         self._http_timeout = timeout
         self._transport = transport
+        # Seam: a zero-arg callable returning a fresh admin token (e.g.
+        # reaper.cli.login_token). When set, a 401 refreshes exactly once and
+        # retries (HERMES_BUILD.md "Changes after Prompt A": refresh on 401).
+        self._login_fn = None
 
     # -- lifecycle -------------------------------------------------------------
+
+    def set_login(self, login_fn) -> "FlagsmithClient":
+        """Install the token-refresh callback used on 401. Returns self."""
+        self._login_fn = login_fn
+        return self
 
     def _client(self) -> httpx.Client:
         if self._http is None:
@@ -236,6 +321,29 @@ class FlagsmithClient:
                                       timeout=self._http_timeout,
                                       transport=self._transport)
         return self._http
+
+    def _request(self, method: str, path: str,
+                 params: Optional[Dict[str, Any]] = None,
+                 json_body: Optional[Any] = None, _retried: bool = False) -> httpx.Response:
+        """Request with single-shot 401 token refresh (ground-truth auth rule).
+
+        On a 401: if a login seam is installed, refresh the token (rebuilding
+        the httpx client so the new Authorization header is used) and retry
+        exactly once; a second 401 raises. Without the seam, the original 401
+        raises (no retry loop, no invented credentials).
+        """
+        resp = self._client().request(method, path, params=params, json=json_body)
+        if resp.status_code == 401 and not _retried and self._login_fn is not None:
+            try:
+                self.admin_token = self._login_fn()
+            except Exception:
+                resp.raise_for_status()  # surface the original 401
+            if self._http is not None:
+                self._http.close()
+                self._http = None      # _client() rebuilds with the fresh token
+            return self._request(method, path, params=params, json_body=json_body,
+                                 _retried=True)
+        return resp
 
     def close(self) -> None:
         if self._http is not None:
@@ -248,11 +356,15 @@ class FlagsmithClient:
     def from_env(cls, **kw: Any) -> "FlagsmithClient":
         """Build a client from the .env values documented in CONTRACT.md.
 
+        Base URL resolution (ground truth: FLAGSMITH_URL wins, never a
+        hard-coded port): ``FLAGSMITH_URL`` > ``FLAGSMITH_HOST`` > default.
         ``inject`` and extra kwargs are a test seam and are ignored — tests
         replace the transport on the returned client.
         """
         kw.pop("inject", None)
-        base_url = os.environ.get("FLAGSMITH_HOST", "http://localhost:8080")
+        base_url = (os.environ.get("FLAGSMITH_URL")
+                    or os.environ.get("FLAGSMITH_HOST")
+                    or "http://localhost:8080")
         try:
             project_id = int(os.environ.get("PROJECT_ID") or os.environ.get("PROJECT_ENV") or 1)
         except ValueError:
@@ -264,7 +376,17 @@ class FlagsmithClient:
     # -- read endpoints -----------------------------------------------------------
 
     def _get_json(self, path: str, params: Optional[Dict[str, Any]] = None) -> Any:
-        return self._client().get(path, params=params).json()
+        return self._request("GET", path, params=params).json()
+
+    def features_raw(self, project_id: Optional[int] = None,
+                     page_size: int = 100) -> dict:
+        """GET /projects/{pid}/features/ -> the raw DRF list (first page).
+
+        The 401-refresh seam is exercised on this call in the auth tests.
+        """
+        pid = project_id or self.project_id
+        return self._request("GET", f"/api/v1/projects/{pid}/features/",
+                             params={"page_size": page_size}).json()
 
     def _iter_results(self, path: str, params: Optional[Dict[str, Any]] = None) -> List[dict]:
         """Follow the DRF paginator (``next`` links) and return every result."""
@@ -272,11 +394,48 @@ class FlagsmithClient:
         url: Optional[str] = path
         p = params
         while url is not None:
-            data = self._client().get(url, params=p).json()
+            data = self._request("GET", url, params=p).json()
             out.extend(data.get("results", []))
             url = data.get("next")
             p = None
         return out
+
+    # -- admin mutations (tags / archive; used by reap + webhook) ---------------
+
+    def get_feature(self, feature_id: int, project_id: Optional[int] = None) -> dict:
+        """GET /projects/{pid}/features/{fid}/ -> raw feature row."""
+        pid = project_id or self.project_id
+        return self._request("GET", f"/api/v1/projects/{pid}/features/{feature_id}/").json()
+
+    def patch_feature(self, feature_id: int, payload: Dict[str, Any],
+                      project_id: Optional[int] = None) -> dict:
+        """PATCH /projects/{pid}/features/{fid}/ (e.g. {is_archived: true})."""
+        pid = project_id or self.project_id
+        resp = self._request("PATCH", f"/api/v1/projects/{pid}/features/{feature_id}/",
+                             json_body=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+    def get_tags(self, project_id: Optional[int] = None) -> List[dict]:
+        """GET /projects/{pid}/tags/ -> raw tag rows (field is ``label``)."""
+        pid = project_id or self.project_id
+        return self._iter_results(f"/api/v1/projects/{pid}/tags/", {"page_size": 200})
+
+    def create_tag(self, label: str, color: str = "#6f42c1",
+                   project_id: Optional[int] = None) -> dict:
+        """POST /projects/{pid}/tags/ — the tag's field is ``label`` (not name)."""
+        pid = project_id or self.project_id
+        resp = self._request("POST", f"/api/v1/projects/{pid}/tags/",
+                             json_body={"label": label, "color": color})
+        resp.raise_for_status()
+        return resp.json()
+
+    def ensure_tag(self, label: str, project_id: Optional[int] = None) -> int:
+        """Return a usable tag id: create ``label`` if the project lacks it."""
+        for row in self.get_tags(project_id):
+            if row.get("label") == label or row.get("name") == label:
+                return int(row["id"])
+        return int(self.create_tag(label, project_id=project_id)["id"])
 
     def features(self, project_id: Optional[int] = None,
                  page_size: int = 100) -> List[Feature]:

@@ -6,6 +6,7 @@
 # --- docker named volume bind-mounts / media artifacts ---
 media/
 *.sqlite3
+.flag_reaper/   # local sqlite snapshot store (reaper "stable since" state)
 
 # --- python / tooling ---
 __pycache__/
