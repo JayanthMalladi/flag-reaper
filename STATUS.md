@@ -12,3 +12,6 @@ Prompt A" wins). Commits: 890b547 (ground-truth sync). Baseline green: 101 py + 
 16:20 | step 2 webhook.py + sync | done | reaper 69 py | sync live: dark_mode archived+tagged, idempotent
 16:55 | step 3 report.py + serve | done | reaper 73 py | serve live on :8123, 4 sections + 3 reap buttons
 17:25 | step 5 action.yml + weekly-scan workflow + scan --markdown | done | reaper 75 py | scan --markdown body verified live
+16:09 | step 6 docker compose up (one-command) | done | reaper 76 py + py demo 32 + TS demo 20 | `docker compose up` brings up Flagsmith+postgres+redis, auto-seed (login->org->project->dev/prod->6 flags->keys), reaper serve :8010, both shops live on :3000/:8091. Fixed 2 real SDK bugs (code-name vs seeded-name casing bridge; py /api/v1 root) + POSIX entrypoint. beta_waitlist back to UNUSED refs=0. Commit 588f4c0.
+16:35 | step 4 llm_fallback.py + reap --llm + draft PR | done | reaper 92 py + py demo 32 + TS demo 20 | Claude diff gate: apply only if demo tests pass else DRAFT PR + reason. No ANTHROPIC key -> degrades to draft (verified live --dry-run). Commit e957c9f.
+16:55 | step 10 README (problem/quick-start/architecture/approval/limits) | done | reaper 92 py + py demo 32 + TS demo 20 | full README: problem (3 pains from corpus), 30s quick start, architecture diagram, human-approval model, limits + OSS API gaps.
