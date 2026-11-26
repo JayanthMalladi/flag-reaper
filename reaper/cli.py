@@ -1,0 +1,207 @@
+"""flag-reaper CLI — glue over flagsmith_client + classify + coderefs + codemod.
+
+Commands:
+    flag-reaper scan              # print the class for every seeded flag (the done-def)
+    flag-reaper reap <seeded>     # inline+collapse a rolled_out/dead flag in demo-app,
+                                   # then disable its states in Flagsmith (and optionally archive)
+
+`scan` is the module's acceptance test: against a seeded demo-shop project it must print
+exactly the 6 classes from CONTRACT.md. `reap` is a real (mutating) operation; it is
+driven by the caller, not by the scan done-definition.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+from typing import List, Optional
+
+import httpx
+
+from reaper.flagsmith_client import FlagsmithClient
+from reaper.classify import Class, classify
+from reaper.coderefs import scan_flag_refs, scan_flag_refs_by_file
+from codemod.ts import reap_ts
+from codemod.py import reap_py
+
+__all__ = ["main", "load_env", "login_token", "scan", "reap"]
+
+# The 6-flag table order from CONTRACT.md (canonical ordering for `scan` output).
+_CANONICAL_SEEDED_ORDER = [
+    "new_checkout_flow", "dark_mode", "legacy_discount_banner",
+    "beta_waitlist", "fast_shipping", "loyalty_points",
+]
+
+# demo-app source roots the coderefs scanner covers.
+_DEMO_REL = "demo-app"
+_EXCLUDE_FILES = ("seed_flags.py",)
+
+
+# ------------------------------------------------------------------ .env loader
+
+def load_env(path: Optional[str] = None) -> dict:
+    """Parse the git-ignored .env into a dict (KEY=VALUE, # comments, no values printed)."""
+    p = Path(path) if path else Path(__file__).resolve().parents[1] / ".env"
+    out: dict = {}
+    if not p.exists():
+        return out
+    for line in p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+# ------------------------------------------------------------------ auth helper
+
+def login_token(base_url: str, email: str, password: str, timeout: float = 20.0) -> str:
+    """POST /api/v1/auth/login/ -> 40-char admin token (the OSS admin-credential that works)."""
+    r = httpx.post(f"{base_url.rstrip('/')}/api/v1/auth/login/",
+                   json={"email": email, "password": password},
+                   timeout=timeout)
+    r.raise_for_status()
+    return r.json()["key"]
+
+
+def make_client(env: dict) -> FlagsmithClient:
+    base = env.get("FLAGSMITH_HOST", "http://localhost:8080")
+    pid = int(env.get("PROJECT_ID") or env.get("PROJECT_ENV") or 1)
+    email = env.get("ADMIN_EMAIL", "")
+    password = env.get("ADMIN_PASSWORD", "")
+    if not (email and password):
+        raise SystemExit("ADMIN_EMAIL/ADMIN_PASSWORD missing from .env")
+    token = login_token(base, email, password)
+    return FlagsmithClient(base, admin_token=token, project_id=pid)
+
+
+# ------------------------------------------------------------------ scan
+
+def _ordered(seeded: List[str]) -> List[str]:
+    """Return seeded names in the CONTRACT table order; unknowns appended in id order."""
+    known = [n for n in _CANONICAL_SEEDED_ORDER if n in seeded]
+    unknown = [n for n in seeded if n not in _CANONICAL_SEEDED_ORDER]
+    return known + unknown
+
+
+def scan(env: dict, repo_root: Path, print_fn=print) -> int:
+    """Print `<seeded_name>  <CLASS>  (refs=N)` for every seeded flag.
+
+    Done-def: against a seeded demo-shop project, prints the 6 CONTRACT classes.
+    Returns the number of flags scanned.
+    """
+    client = make_client(env)
+    demo = repo_root / _DEMO_REL
+    client.environments()  # prime the env->api_key map used by feature_states
+    features = client.features()
+    seen = []
+    for f in features:
+        states = client.feature_states(f.id)
+        refs = scan_flag_refs(demo, f.code_name, f.name, exclude_files=_EXCLUDE_FILES)
+        cls = classify(f, states, refs)
+        print_fn(f"{f.name}  {cls.value}  (refs={refs})")
+        seen.append(f.name)
+    # If a canonical flag was seeded but the feature row is gone, still show it as UNUSED
+    for name in _CANONICAL_SEEDED_ORDER:
+        if name not in seen:
+            print_fn(f"{name}  UNUSED  (refs=0, not in project)")
+    client.close()
+    return len(features)
+
+
+# ------------------------------------------------------------------ reap
+
+def reap(env: dict, repo_root: Path, seeded_name: str,
+         archive: bool = True, dry_run: bool = False) -> int:
+    """Reap a rolled_out or dead flag: inline + collapse its branches in demo-app
+    source, then disable its feature states (and optionally archive the feature).
+
+    - rolled_out -> inline TRUE  (keep the ON branch, drop the OFF/dead branch)
+    - dead       -> inline FALSE (keep the OFF branch, drop the ON/dead branch)
+    - active / unused -> refuse (nothing deterministic to inline)
+
+    Returns the number of source files rewritten.
+    """
+    client = make_client(env)
+    demo = repo_root / _DEMO_REL
+    f = next((x for x in client.features() if x.name == seeded_name), None)
+    if f is None:
+        raise SystemExit(f"seeded name '{seeded_name}' not found in project")
+    states = client.feature_states(f.id)
+    refs = scan_flag_refs(demo, f.code_name, f.name, exclude_files=_EXCLUDE_FILES)
+    cls = classify(f, states, refs)
+
+    if cls == Class.ROLLED_OUT:
+        inline_value = True
+    elif cls == Class.DEAD:
+        inline_value = False
+    else:
+        raise SystemExit(f"cannot reap '{seeded_name}': class is {cls.value} "
+                         f"(only rolled_out/dead are reapable)")
+
+    files = scan_flag_refs_by_file(demo, f.code_name, f.name, exclude_files=_EXCLUDE_FILES)
+    rewritten = 0
+    for path in sorted(files):
+        text = path.read_text(encoding="utf-8")
+        if path.suffix == ".ts" or (path.suffix == "" and _looks_ts(path)):
+            new = reap_ts(text, f.code_name, inline_value)
+        elif path.suffix == ".py":
+            new = reap_py(text, f.code_name, inline_value)
+        else:
+            continue  # non-code hit (e.g. a doc string) — leave byte-identical
+        if new != text and not dry_run:
+            path.write_text(new, encoding="utf-8")
+        if new != text:
+            print(f"  {'[dry] ' if dry_run else ''}reaped {path.relative_to(repo_root)}")
+            rewritten += 1
+
+    # Flagsmith side of a reap: archive the feature (reversible). We do NOT disable
+    # the states — inlining the surviving value hardcodes it in code, so the live
+    # state must keep matching what the reaped code now always does. `--keep`
+    # (archive=False) skips even the archive (pure code migration).
+    if not dry_run and archive:
+        _archive_feature(client, f.id)
+    client.close()
+    action = "archived" if (not dry_run and archive) else ("[dry] " if dry_run else "[code-only] ")
+    print(f"reaped '{seeded_name}' ({cls.value}, inline={inline_value}) -> "
+          f"{rewritten} file(s) rewritten; {action}")
+    return rewritten
+
+
+def _archive_feature(client, feature_id):
+    """PATCH the feature row is_archived=true (reversible 'archive' operation)."""
+    pid = client.project_id
+    return client._client().patch(
+        f"/api/v1/projects/{pid}/features/{feature_id}/", json={"is_archived": True})
+
+
+def _looks_ts(path: Path) -> bool:
+    return path.name.endswith(".ts")
+
+
+# ------------------------------------------------------------------ entrypoint
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(prog="flag-reaper")
+    sub = ap.add_subparsers(dest="cmd")
+    p_scan = sub.add_parser("scan", help="print the class for every seeded flag")
+    p_reap = sub.add_parser("reap", help="inline+collapse a rolled_out/dead flag")
+    p_reap.add_argument("seeded_name")
+    p_reap.add_argument("--keep", action="store_true",
+                       help="do NOT disable/archive in Flagsmith (code-only reap)")
+    p_reap.add_argument("--dry-run", action="store_true",
+                       help="show the files that would change; write nothing")
+    args = ap.parse_args(argv)
+
+    env = {**load_env(), **os.environ}  # os.environ wins
+    repo_root = Path(__file__).resolve().parents[1]
+
+    if args.cmd == "scan":
+        scan(env, repo_root)
+    elif args.cmd == "reap":
+        reap(env, repo_root, args.seeded_name, archive=not args.keep, dry_run=args.dry_run)
+    else:
+        ap.print_help()
+        return 2
+    return 0

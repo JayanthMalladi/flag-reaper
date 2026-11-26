@@ -21,3 +21,12 @@ venv/
 
 # --- notes scratch (raw API captures may contain keys) ---
 notes/_raw/
+
+# --- build artifacts (demo-app + reaper) ---
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+reaped/
+demo-app/.env
+.venv2/
