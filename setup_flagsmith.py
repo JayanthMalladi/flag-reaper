@@ -15,7 +15,9 @@ ENV = os.path.join(HERE, ".env")
 
 def load_env():
     d = {}
-    if os.path.exists(ENV):
+    # A fresh clone has no .env; a missing file OR an empty directory
+    # (Docker auto-creates a file-bind of a missing .env as a dir) reads as empty.
+    if os.path.isfile(ENV):
         for line in open(ENV, encoding="utf-8"):
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -47,6 +49,11 @@ def save_env(updates):
     for k in cur:
         if k not in order:
             lines.append(f"{k}={cur[k]}")
+    # Docker auto-creates a file-bind of a missing .env as an empty DIRECTORY
+    # in a fresh clone; clear it so we can write the real file.
+    if os.path.isdir(ENV):
+        import shutil
+        shutil.rmtree(ENV)
     with open(ENV, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 

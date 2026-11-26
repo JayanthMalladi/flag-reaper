@@ -39,7 +39,9 @@ def load_dotenv(path: Optional[str] = None) -> int:
     """
     p = path or os.environ.get("FLAG_REAPER_ENV_FILE") or os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
-    if not os.path.exists(p):
+    # A missing .env — or an empty dir Docker auto-created for the file-bind
+    # in a fresh clone — reads as no keys (return 0).
+    if not os.path.isfile(p):
         return 0
     set_count = 0
     for line in open(p, encoding="utf-8"):

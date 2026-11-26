@@ -43,7 +43,9 @@ FLAGS = [
 
 def load_env():
     d = {}
-    if os.path.exists(ENV_FILE):
+    # Fresh clone: a missing .env, or an empty dir Docker auto-created for the
+    # file-bind, both read as empty.
+    if os.path.isfile(ENV_FILE):
         for line in open(ENV_FILE, encoding="utf-8"):
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:

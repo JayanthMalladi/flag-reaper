@@ -46,7 +46,9 @@ def load_env(path: Optional[str] = None) -> dict:
     """Parse the git-ignored .env into a dict (KEY=VALUE, # comments, no values printed)."""
     p = Path(path) if path else Path(__file__).resolve().parents[1] / ".env"
     out: dict = {}
-    if not p.exists():
+    # A missing .env, or an empty dir Docker auto-created for the file-bind in a
+    # fresh clone, reads as empty.
+    if not p.is_file():
         return out
     for line in p.read_text(encoding="utf-8").splitlines():
         line = line.strip()
