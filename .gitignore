@@ -32,3 +32,6 @@ reaped/
 demo-app/.env
 .venv2/
 .pr_mirror/
+
+# --- demo rendering intermediates (the captured .txt/.json + .gif/.mp4 are kept) ---
+demo/frames/

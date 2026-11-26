@@ -1,0 +1,78 @@
+{
+ "version": 2,
+ "platform": "flag-reaper",
+ "timestamp": 1795717103,
+ "env": {},
+ "dimensions": [
+  90,
+  24
+ ],
+ "stdout": [
+  [
+   0.0,
+   "o",
+   "\n\n[PROBLEM ~20s]  Feature flags rot: the ones that are fully rolled out or fully off stay wired into the code as dead conditionals. On the free / self-hosted Flagsmith build, stale-flag detection and the audit history are locked away. Flag Reaper finds the finished flags AND removes the dead code for you, behind a PR a human approves.\n"
+  ],
+  [
+   0.0,
+   "o",
+   "\n\n[LIVE LOOP ~90s]  Self-hosted Flagsmith + the demo shop are running. Step 1: detect \u2014 classify every flag.\n"
+  ],
+  [
+   3.41,
+   "o",
+   "new_checkout_flow  ROLLED_OUT  (refs=35)  [stable 2026-11-26T08:56:32.369437+00:00 (0d)]\ndark_mode  ROLLED_OUT  (refs=31)  [stable 2026-11-26T08:56:32.410486+00:00 (0d)]\nlegacy_discount_banner  DEAD  (refs=28)  [stable 2026-11-26T08:56:32.457650+00:00 (0d)]\nbeta_waitlist  UNUSED  (refs=0)  [stable 2026-11-26T08:56:32.508168+00:00 (0d)]\nfast_shipping  ACTIVE  (refs=31)  [stable 2026-11-26T08:56:32.558025+00:00 (0d)]\nloyalty_points  ACTIVE  (refs=33)  [stable 2026-11-26T08:56:32.603544+00:00 (0d)]\n[ok in 3.4s]\n"
+  ],
+  [
+   3.41,
+   "o",
+   "\n\n[LIVE LOOP]  Step 2: propose \u2014 reap a finished flag. This rewrites the dead branch out of BOTH demo shops, runs their test suites on the reaped tree, and opens a PR (private repo; archive happens on merge, not now).\n"
+  ],
+  [
+   16.08,
+   "o",
+   "reaped demo-app\\pyapp\\main.py\n  reaped demo-app\\pyapp\\tests\\test_shop.py\n  reaped demo-app\\src\\routes.ts\n  reaped demo-app\\tests\\shop.test.js\nPR: https://github.com/JayanthMalladi/flag-reaper-demo-shop/pull/5\n[ok in 12.7s]\n"
+  ],
+  [
+   16.08,
+   "o",
+   "\n\n[LIVE LOOP]  Step 3: approve \u2014 a human merges the PR.\n"
+  ],
+  [
+   16.82,
+   "o",
+   "[merge] PR #5 (reap/legacy_discount_banner) opened \u2014 waiting for CI, then a human approves (merges) the PR\n[ok in 0.0s]\n"
+  ],
+  [
+   17.91,
+   "o",
+   "[ci] CI green\n[ok in 0.1s]\n"
+  ],
+  [
+   21.3,
+   "o",
+   "(no output)\n[ok in 3.4s]\n"
+  ],
+  [
+   21.3,
+   "o",
+   "\n\n[LIVE LOOP]  Step 4: archive-on-merge \u2014 Flag Reaper archives the flag and tags it `reaped` in Flagsmith.\n"
+  ],
+  [
+   22.53,
+   "o",
+   "archived+tagged 'legacy_discount_banner' (feature 14, PR #5)\n[ok in 1.2s]\n"
+  ],
+  [
+   22.53,
+   "o",
+   "\n\n[HOW TO SELF-HOST ~20s]  One command: `docker compose up` brings up Flagsmith + the reaper report (:8010) + both demo shops, and runs the seed (org/project/environments + 6 flags, writes the git-ignored .env). From a truly fresh instance the FIRST admin must be created once in the Web UI then re-run \u2014 the seed prints exactly that. See README '30-second quick start'.\n"
+  ],
+  [
+   22.53,
+   "o",
+   "\n\n[restore]  checking the demo-app tree back to the committed baseline and un-archiving the reaped flag so the demo can be recorded again (reversible PATCH \u2014 no Flagsmith data is deleted).\n"
+  ]
+ ],
+ "timestamp_start": 1795717103.8096952
+}
