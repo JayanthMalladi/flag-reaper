@@ -58,7 +58,13 @@ services:
       # --- behaviour ---
       LOG_LEVEL: INFO
       LIVE_UPDATE_DISABLED: "true"        # no websocket realtime in this env
-      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1"   # the image reads DJANGO_ALLOWED_HOSTS (a list)
+      # DJANGO_ALLOWED_HOSTS: must include the compose service hostname
+      # `flagsmith` — in-network callers (seed/reaper/demo-apps) send
+      # `Host: flagsmith:8000`, and Django's security middleware rejects a
+      # host not on this list with a 400 "Invalid HTTP_HOST header" (HTML),
+      # NOT the 401 JSON the API would return for a known host. Without this,
+      # every container-to-container API call fails.
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1,flagsmith"
       ALLOW_ADMIN_REGISTRATION: "true"    # first signup creates the org admin
       FLAGSMITH_ANALYTICS: "false"        # no product telemetry
     volumes:
@@ -71,6 +77,89 @@ services:
       timeout: 10s
       retries: 12
       start_period: 60s
+
+# ============================================================================
+# Flag Reaper — one-command add-on (Prompt D step 9): `docker compose up`
+# brings up Flagsmith + the reaper report + both demo-app shops, and runs the
+# seed automatically. In-network services reach Flagsmith at
+# http://flagsmith:8000 (the container port; the host maps it to :8080).
+# ============================================================================
+  # One-shot: bootstrap the Flagsmith instance (admin + org + 'demo-shop'
+  # project + dev/prod environments) and seed the 6 CONTRACT flags, writing
+  # the API keys to the shared .env. Idempotent — a fresh clone gets
+  # everything; a running instance just tops up the flags. stdlib-only.
+  seed:
+    image: python:3.12-slim
+    working_dir: /work
+    depends_on:
+      flagsmith:
+        condition: service_healthy
+    environment:
+      # in-network target for the bootstrap + seed API calls
+      FLAGSMITH_HOST: http://flagsmith:8000
+    volumes:
+      - ./setup_flagsmith.py:/work/setup_flagsmith.py:ro
+      - ./demo-app/seed_flags.py:/work/demo-app/seed_flags.py:ro
+      - ./.env:/work/.env            # reads any existing keys; writes the rest
+    command: sh -c "python setup_flagsmith.py && python demo-app/seed_flags.py"
+    restart: "no"
+
+  # The reaper: serves the one-page report (flag-reaper serve) on :8010 and
+  # hosts the flag-reaper CLI (scan / reap / sync). Reads the shared .env for
+  # the API keys; the in-network Flagsmith URL comes from the environment
+  # (wins over .env via the entrypoint).
+  reaper:
+    build:
+      context: .
+      dockerfile: Dockerfile.reaper
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    ports:
+      - "${REAPER_PORT:-8010}:8010"
+    environment:
+      FLAGSMITH_URL: http://flagsmith:8000
+      STALE_DAYS: "${STALE_DAYS:-0}"
+      REAPER_PORT: "8010"
+    volumes:
+      - ./.env:/app/.env:ro
+      - ./demo-app:/app/demo-app:ro    # source tree for code-ref scan + codemod
+    restart: unless-stopped
+
+  # TS demo shop (Express + Flagsmith SDK): the compiled shop on :3000.
+  demo-app-ts:
+    build:
+      context: .
+      dockerfile: Dockerfile.demo-ts
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    ports:
+      - "${TS_SHOP_PORT:-3000}:3000"
+    environment:
+      FLAGSMITH_HOST: http://flagsmith:8000
+      NODE_ENV: dev
+    volumes:
+      - ./.env:/app/.env:ro
+    restart: unless-stopped
+
+  # Python demo shop (FastAPI + Flagsmith SDK): the live py shop on :8091.
+  demo-app-py:
+    build:
+      context: .
+      dockerfile: Dockerfile.demo-py
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    ports:
+      - "${PY_SHOP_PORT:-8091}:8091"
+    environment:
+      FLAGSMITH_HOST: http://flagsmith:8000
+      NODE_ENV: dev
+      PORT: "8091"
+    volumes:
+      - ./.env:/app/.env:ro
+    restart: unless-stopped
 
 volumes:
   pgdata:

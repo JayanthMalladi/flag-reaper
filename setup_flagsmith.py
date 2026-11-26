@@ -25,9 +25,16 @@ def load_env():
     return d
 
 def save_env(updates):
-    """Merge updates into .env preserving existing keys; never print values."""
+    """Merge updates into .env preserving existing keys; never print values.
+
+    An empty update value never overrides a pre-existing non-empty value, so a
+    host .env with working keys is safe when the seed re-runs against an OSS
+    build that returns empty (e.g. no org key exposed)."""
     cur = load_env()
-    cur.update(updates)
+    for k, v in updates.items():
+        if not v and cur.get(k):
+            continue                      # don't blank an existing key
+        cur[k] = v
     order = ["FLAGSMITH_HOST", "ORGANISATION_API_KEY", "DEV_API_KEY", "PROD_API_KEY",
              "ORGANISATION_ID", "PROJECT_ID", "DEV_ENVIRONMENT_ID", "PROD_ENVIRONMENT_ID",
              "ADMIN_EMAIL", "ADMIN_PASSWORD"]
@@ -44,7 +51,11 @@ def save_env(updates):
         f.write("\n".join(lines) + "\n")
 
 def host():
-    h = load_env().get("FLAGSMITH_HOST") or "http://localhost:8080"
+    # Precedence: $FLAGSMITH_HOST env var (the in-network bootstrap container
+    # sets this to http://flagsmith:8080) > .env value (host-side runs) > default.
+    h = (os.environ.get("FLAGSMITH_HOST")
+         or load_env().get("FLAGSMITH_HOST")
+         or "http://localhost:8080")
     return h.rstrip("/")
 
 class Api:
@@ -70,6 +81,14 @@ class Api:
     def get(self, p): return self._req("GET", p)
     def post(self, p, b): return self._req("POST", p, b, token=False)
     def patch(self, p, b): return self._req("PATCH", p, b)
+    def results(self, p):
+        """GET p -> its rows, tolerating BOTH list shapes. Some OSS builds
+        return a bare list (e.g. /projects/), others the {"results": [...]}
+        envelope — this hides the difference so the seed works on either."""
+        d = self._req("GET", p)
+        if isinstance(d, list):
+            return d
+        return (d or {}).get("results", []) if isinstance(d, dict) else []
     def health(self):
         # /api/v1/health/ falls through to the SPA in v3.13; probe a JSON endpoint.
         # 401 (no creds) == API is up and answering JSON.
@@ -106,30 +125,75 @@ def main():
             print("stored ORG key invalid, re-registering:", str(e)[:120])
             api.token = None
 
-    # --- 2) register admin user (only if no token yet) ---
+    # --- 2) get an admin token (only if the org key above didn't work) ---
+    # Hoist so save_env can persist them: the dockerized reaper logs in as
+    # this admin (POST /auth/login/), so its creds must survive in .env.
+    #
+    # LOGIN-FIRST: a configured instance already has the admin user, so a
+    # plain /auth/login/ (the same call the reaper uses) is the reliable path.
+    # Registration is a best-effort fallback for a *truly fresh* instance —
+    # several OSS builds expose NO programmatic register endpoint
+    # (POST /accounts/register/ -> 405 even with ALLOW_ADMIN_REGISTRATION=true,
+    # which only drives the UI signup), so a fresh instance's first admin is
+    # created in the Flagsmith Web UI once, then re-run (documented in README).
+    admin_email = env.get("ADMIN_EMAIL")
+    admin_password = env.get("ADMIN_PASSWORD")
     if not api.token:
-        email = env.get("ADMIN_EMAIL") or f"admin_{secrets.token_hex(4)}@local.dev"
-        pw = env.get("ADMIN_PASSWORD") or strong_pw()
-        reg = api.post("/api/v1/accounts/register/", {"email": email, "password": pw})
-        print(f"registered admin user {email} -> org {reg.get('organisation')}")
-        login = api.post("/api/v1/auth/login/", {"email": email, "password": pw})
-        api.token = login.get("key") or login.get("token")
+        fresh = not (admin_email and admin_password)
+        admin_email = admin_email or f"admin_{secrets.token_hex(4)}@local.dev"
+        admin_password = admin_password or strong_pw()
+
+        def do_login():
+            return api.post("/api/v1/auth/login/",
+                            {"email": admin_email, "password": admin_password})
+
+        login = do_login()
+        tok = login.get("key") or login.get("token")
+        if not tok and fresh:
+            # Truly fresh: try to register the first admin, then log in.
+            try:
+                reg = api.post("/api/v1/accounts/register/",
+                                {"email": admin_email, "password": admin_password})
+                print(f"registered admin user {admin_email} -> org {reg.get('organisation')}")
+            except RuntimeError as e:
+                print(f"register endpoint unavailable on this build "
+                      f"({str(e)[:80]}): create the admin in the Flagsmith "
+                      f"Web UI (http://localhost:8080) once, then re-run.")
+            login = do_login()
+            tok = login.get("key") or login.get("token")
+        api.token = tok
         if not api.token:
             print("login did not return a token:", str(login)[:200]); sys.exit(3)
-        print("login ok (got admin token, not printed)")
+        print(f"login ok as {admin_email} (admin token held in memory, not printed)")
 
-    # --- 3) auth info: org + org key + default project/env ---
+    # --- 3) org + org key (OSS-build tolerant) ---
+    # The OSS /auth/ returns only a `users` pointer (no `organisation`/
+    # `organisation_key`), and the OSS organisations list exposes no `api_key`,
+    # so fall back to LISTing organisations and take the first. The org key may
+    # be empty on OSS builds — that's fine: the reaper authenticates via admin
+    # LOGIN, not the org key.
     auth = api.get("/api/v1/auth/")
     org_id = auth.get("organisation")
     org_key = auth.get("organisation_key")
+    if not org_id:
+        orgs = api.results("/api/v1/organisations/?page_size=100")
+        if not orgs:
+            print("no organisations found: create the first admin in the "
+                  "Flagsmith Web UI (http://localhost:8080) once, then re-run.")
+            sys.exit(5)
+        org_id = orgs[0].get("id")
+        org_key = orgs[0].get("api_key")
     if not org_key:
-        # some versions don't expose org_key on /auth/; fetch the org detail
-        org_detail = api.get(f"/api/v1/organisations/{org_id}/")
-        org_key = org_detail.get("api_key") or org_detail.get("api_key_readable")
-    print(f"org {org_id}: org key len={len(org_key) if org_key else 0}")
+        try:
+            org_detail = api.get(f"/api/v1/organisations/{org_id}/")
+            org_key = org_detail.get("api_key") or org_detail.get("api_key_readable")
+        except RuntimeError:
+            org_key = None
+    print(f"org {org_id}: org key len={len(org_key) if org_key else 0} "
+          f"(the reaper logs in as admin, not via the org key)")
 
     # --- 4) ensure project 'demo-shop' ---
-    projects = api.get("/api/v1/projects/?page_size=100")["results"]
+    projects = api.results("/api/v1/projects/?page_size=100")
     target_proj = next((p for p in projects if p.get("name") == "demo-shop"), None)
     if target_proj is None:
         # rename the default project (first one) to demo-shop; else create
@@ -144,7 +208,7 @@ def main():
 
     # --- 5) ensure environments 'dev' and 'prod' ---
     def ensure_env(name, alt_default):
-        envs = api.get(f"/api/v1/environments/?project={project_id}&page_size=100")["results"]
+        envs = api.results(f"/api/v1/environments/?project={project_id}&page_size=100")
         hit = next((e for e in envs if e.get("name") == name), None)
         if hit:
             return hit
@@ -166,8 +230,14 @@ def main():
     print(f"env 'prod' = {prod['id']}  key len={len(prod_key) if prod_key else 0}")
 
     # --- 6) write .env (no printing of values) ---
-    save_env({
-        "FLAGSMITH_HOST": base,
+    existing_host = load_env().get("FLAGSMITH_HOST")
+    # Preserve a host-side FLAGSMITH_HOST (e.g. http://localhost:8080) when the
+    # seed runs in-network (compose sets FLAGSMITH_HOST=http://flagsmith:8000 as
+    # an env var): don't let the in-network target clobber the host's .env.
+    # On a fresh clone (no host value yet) record the live base.
+    host_val = existing_host or base
+    saved = {
+        "FLAGSMITH_HOST": host_val,
         "ORGANISATION_API_KEY": org_key or "",
         "DEV_API_KEY": dev_key or "",
         "PROD_API_KEY": prod_key or "",
@@ -175,7 +245,13 @@ def main():
         "PROJECT_ID": str(project_id),
         "DEV_ENVIRONMENT_ID": str(dev["id"]),
         "PROD_ENVIRONMENT_ID": str(prod["id"]),
-    })
+    }
+    # Persist admin creds only when we (re)registered them, so a pre-existing
+    # configured instance never writes blank ADMIN_* into .env.
+    if admin_email and admin_password:
+        saved["ADMIN_EMAIL"] = admin_email
+        saved["ADMIN_PASSWORD"] = admin_password
+    save_env(saved)
     print(f"wrote .env ({ENV}); keys stored, not printed.")
     print("DONE.")
 

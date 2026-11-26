@@ -1,0 +1,24 @@
+# Flag Reaper — TS demo shop (Express + Flagsmith SDK) service.
+#
+# Runs the compiled shop: `npm ci`, `tsc` build (the tests import ../dist/),
+# then `node dist/app.js`. FLAGSMITH_HOST + DEV_API_KEY come from the
+# bind-mounted .env via the entrypoint; NODE_ENV selects dev/prod.
+FROM node:22-alpine
+
+WORKDIR /app
+COPY demo-app/package.json demo-app/package-lock.json demo-app/tsconfig.json ./
+COPY demo-app/src/ ./src/
+COPY demo-app/tests/ ./tests/
+
+# install deps (express, flagsmith, typescript) then build the TS -> dist/
+RUN npm ci --no-audit --no-fund \
+    && npx tsc -p tsconfig.json \
+    && npm cache clean --force
+
+COPY docker/entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
+
+ENV NODE_ENV=dev
+EXPOSE 3000
+ENTRYPOINT ["/app/entrypoint.sh"]
+CMD ["node", "dist/app.js"]

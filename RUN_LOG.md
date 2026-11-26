@@ -49,6 +49,58 @@
   (3) reaping each rolled-out/dead flag leaves demo-app tests green with a surgical
   git diff (only the dead branch removed). 4 commits on main.
 
+## Step 6 — one-command `docker compose up` (Flagsmith + reaper-serve + 2 shops, auto-seed)
+- [17:0x] Built the step-6 image files: `Dockerfile.reaper` (python:3.12-slim + git;
+  serves `flag-reaper serve` on :8010), `Dockerfile.demo-ts` (node:22-alpine, `npm ci` +
+  `tsc` build), `Dockerfile.demo-py` (python:3.12-slim, pip install + `python -m pyapp.run`),
+  `.dockerignore` (keeps `.env`/secrets/build junk out of layers), `docker/entrypoint.sh`,
+  `demo-app/pyapp/run.py` + `requirements.txt` (the py shop's live entrypoint, kept OUTSIDE
+  the demo source tree so it adds zero flag refs).
+- [17:1x] Made `setup_flagsmith.py` + `demo-app/seed_flags.py` docker-compatible and
+  OSS-build-tolerant: `host()` prefers `$FLAGSMITH_HOST` (in-network `http://flagsmith:8000`)
+  over the host `.env`; a shape-tolerant `results()` helper hides the bare-list vs
+  `{"results":[…]}` envelope difference; `save_env` preserves existing non-empty keys and
+  the in-network host. Bootstrap is admin-LOGIN-first (the OSS build's `POST
+  /accounts/register/` returns 405; only the Web-UI-created first admin works via API).
+- [17:2x] `docker/entrypoint.sh` first used the dash-unsupported `${!key}` indirect form and
+  crash-looped both python-slim (dash) and node-alpine (busybox ash). Rewrote POSIX-safe:
+  a `sh -n` check under dash + an `eval "_frset=\${$key+x}"` "is it set?" test. Verified the
+  precedence (compose-provided env vars WIN; `.env` fills only the unset API-key gaps).
+- [17:3x] First real Flagsmith-SDK starts surfaced two genuine bugs (the hermetic suites use
+  the stub provider, so only Docker catches them). Fixed both, test-first:
+  - Name-casing: demo source looks flags up by the camelCase CODE name
+    (`flags["newCheckoutFlow"]`) but Flagsmith stores each feature under its snake_case
+    SEEDED name (`new_checkout_flow`) and BOTH SDKs match exactly on the seeded name.
+    Added a pure, generic camel->snake bridge (`toFeatureName` in `src/flags.ts`,
+    `to_feature_name` in `pyapp/flags.py`) inside the production providers only (the stub
+    stays keyed on the raw code name). Proven live: `hasFeature("new_checkout_flow")` ->
+    true, `hasFeature("newCheckoutFlow")` -> false.
+  - py API root: the py SDK builds `environment_flags_url = urljoin(api_url, "flags/")` and
+    its default is `https://edge.api.flagsmith.com/api/v1/` — it needs the root INCLUDING
+    `/api/v1`. `run.py` was passing the bare host root, so it fetched the SPA HTML. Added
+    `api_root()` (idempotent) to normalize it; the py SDK kwarg is also
+    `environment_refresh_interval_seconds` (not `refresh_flag_interval`).
+  - The TS provider also needed Node's global `fetch` passed to `init()` (the SDK's default
+    transport is `XMLHttpRequest`, undefined in Node) and `app.ts` now `await`s the provider's
+    `ready` promise (8s timeout guard) before the first request, so responses reflect LIVE
+    values, not the `false` fallback.
+- [17:4x] Regression I introduced + caught: the new name-bridge tests named the UNUSED flag
+  (`betaWaitlist`/`beta_waitlist`) as test vectors; the reaper scans the demo test dirs, so
+  `beta_waitlist` went refs=4 -> ACTIVE (must stay refs=0 -> UNUSED per CONTRACT). Rewrote
+  both test files to use SYNTHETIC names only, so no seeded flag is referenced. Confirmed
+  live in Docker: `beta_waitlist` -> UNUSED refs=0 again.
+- [17:5x] `docker compose up` brings up the whole stack and it works end-to-end:
+  Flagsmith (healthy, :8080 host / :8000 in-network) + postgres + redis + `seed` (bootstrap:
+  login -> org -> project demo-shop -> dev/prod -> 6 flags -> write keys to `.env`,
+  exit 0) + `reaper` (serve report :8010; `/api/flags` live-classifies all 6) + `demo-app-ts`
+  (:3000) + `demo-app-py` (:8091). Both shops serve LIVE dev values: `/checkout` -> new,
+  `/theme` -> dark, `/shipping` -> 2-day, banner off (dead), loyalty off (dev). Classification
+  is CONTRACT-correct in Docker: ROLLED_OUT x2, DEAD, UNUSED (beta refs=0), ACTIVE x2.
+  Tests: reaper 76, py demo 32 (27 shop + 5 name-bridge), TS demo 20 (17 shop + 3 name-bridge)
+  — all green. `.env` (secrets) is gitignored and NOT committed.
+- [END step 6] One-command `docker compose up` done-def MET: Flagsmith + reaper-serve +
+  both demo shops come up, seed runs automatically, and every flag class is correct.
+
 ## Known OSS gaps / caveats (carried into the report)
 - Flagsmith OSS free-plan: `GET /audit/audit/` is API-present but returns 0 rows
   (`audit_log_visibility_days` defaults to 0); `reaper/flagsmith_client.py` handles this

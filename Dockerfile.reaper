@@ -1,0 +1,31 @@
+# Flag Reaper — the reaper (FastAPI report + CLI) service.
+#
+# Serves the one-page report (`flag-reaper serve`) and is also where the
+# `flag-reaper scan` / `sync` / `reap` CLI lives. Build context is the repo
+# root; .dockerignore keeps secrets (.env) and build-junk out of the layers.
+FROM python:3.12-slim
+
+# git: the reaper's --pr path shells out to git for the demo-repo mirror.
+# (The GH CLI `gh` is host-only — PRs in this demo are opened on the host;
+#  the container focuses on serving + scan + sync.)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# The reaper package + the codemod it drives + the bootstrap helpers.
+COPY reaper/ ./reaper/
+COPY codemod/ ./codemod/
+COPY setup_flagsmith.py ./
+COPY demo-app/seed_flags.py ./demo-app/seed_flags.py
+COPY docker/entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
+
+# Serve the report page. FLAGSMITH_URL / ADMIN_EMAIL / etc. come from the
+# bind-mounted .env via the entrypoint.
+EXPOSE 8010
+ENTRYPOINT ["/app/entrypoint.sh"]
+CMD ["python", "-m", "reaper", "serve", "--host", "0.0.0.0", "--port", "8010"]

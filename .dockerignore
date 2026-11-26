@@ -1,0 +1,17 @@
+# Never bake secrets or build-junk into image layers.
+.env
+.env.*
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+demo-app/node_modules/
+demo-app/dist/
+.pr_mirror/
+.flag_reaper/
+.git/
+.github/
+*.md
+!CONTRACT.md
+STATUS.md
+RUN_LOG.md

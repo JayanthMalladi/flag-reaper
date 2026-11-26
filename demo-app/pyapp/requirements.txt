@@ -1,0 +1,6 @@
+# Runtime deps for the Python demo shop (demo-app/pyapp).
+# Installed in the demo-app-py container; the shop serves FastAPI + the
+# Flagsmith python SDK.
+fastapi
+uvicorn
+flagsmith

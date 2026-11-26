@@ -85,7 +85,7 @@ def ensure_state(api, env_name, fid, want, envs_by_name):
     e = envs_by_name[env_name]
     ekey = e.get("api_key") or e["name"]
     eid = e["id"]
-    rows = api.get(f"/api/v1/environments/{ekey}/featurestates/?page_size=200")["results"]
+    rows = api.results(f"/api/v1/environments/{ekey}/featurestates/?page_size=200")
     mine = [r for r in rows if r.get("feature") == fid and r.get("identity") is None]
     if mine:
         st = mine[0]
@@ -127,6 +127,15 @@ class Api:
     def patch(self, p, b):
         return self._req("PATCH", p, b)
 
+    def results(self, p):
+        """GET p -> its rows, tolerating BOTH list shapes. Some OSS builds
+        return a bare list, others the {"results": [...]} envelope — this
+        hides the difference so the seed works on either."""
+        d = self._req("GET", p)
+        if isinstance(d, list):
+            return d
+        return (d or {}).get("results", []) if isinstance(d, dict) else []
+
 
 def main(argv):
     dry = "--dry-run" in argv
@@ -138,7 +147,12 @@ def main(argv):
 
     admin_email = env["ADMIN_EMAIL"]
     admin_pw = env["ADMIN_PASSWORD"]
-    base = (env.get("FLAGSMITH_HOST") or "http://localhost:8080").rstrip("/")
+    # In-network (the docker seed service) FLAGSMITH_HOST is an env var pointing
+    # at http://flagsmith:8000; the host .env value is http://localhost:8080.
+    # The env var wins so the container can reach Flagsmith on the compose net.
+    base = (os.environ.get("FLAGSMITH_HOST")
+            or env.get("FLAGSMITH_HOST")
+            or "http://localhost:8080").rstrip("/")
     project_id = env.get("PROJECT_ID") or "1"
     print(f"seed target: {base} project={project_id} admin={admin_email} "
           f"(password len={len(admin_pw)}, not printed)")
@@ -169,7 +183,7 @@ def main(argv):
     print("login ok (admin token held in memory, not printed)")
 
     # environments: name -> (key, id)
-    envs = api.get(f"/api/v1/environments/?project={project_id}&page_size=100")["results"]
+    envs = api.results(f"/api/v1/environments/?project={project_id}&page_size=100")
     envs_by_name = {e["name"]: e for e in envs}
     missing_env = [n for n in ENV_NAMES if n not in envs_by_name]
     if missing_env:
@@ -183,16 +197,16 @@ def main(argv):
         return envs_by_name[n]["id"]
 
     # existing features
-    feats = api.get(f"/api/v1/projects/{project_id}/features/?page_size=100")["results"]
+    feats = api.results(f"/api/v1/projects/{project_id}/features/?page_size=100")
     feat_id = {f["name"]: f["id"] for f in feats}
     fid_to_name = {v: k for k, v in feat_id.items()}
 
     # existing feature states per env
     states = {}
     for n in ENV_NAMES:
-        for s in api.get(
+        for s in api.results(
             f"/api/v1/environments/{env_key(n)}/featurestates/?page_size=100"
-        )["results"]:
+        ):
             f = s.get("feature")
             name = f if isinstance(f, str) else fid_to_name.get(f)
             if name:
