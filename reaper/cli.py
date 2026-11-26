@@ -27,7 +27,7 @@ from reaper.testprune import prune_test_text, is_test_file
 from codemod.ts import reap_ts
 from codemod.py import reap_py
 
-__all__ = ["main", "load_env", "login_token", "scan", "reap"]
+__all__ = ["main", "load_env", "login_token", "scan", "reap", "sync"]
 
 # The 6-flag table order from CONTRACT.md (canonical ordering for `scan` output).
 _CANONICAL_SEEDED_ORDER = [
@@ -310,6 +310,56 @@ def _archive_feature(client, feature_id):
         f"/api/v1/projects/{pid}/features/{feature_id}/", json={"is_archived": True})
 
 
+# ------------------------------------------------------------------ sync (archive-on-merge polling)
+
+def sync(env: dict, repo_root: Path, print_fn=print, dry_run: bool = False) -> int:
+    """``flag-reaper sync`` — the no-public-URL archive-on-merge fallback.
+
+    Polls ``gh pr list --state merged`` on the private demo repo; for every
+    merged ``reap/<seeded>`` PR that has not been processed before, archives
+    the flag in Flagsmith and tags it ``reaped``. Humans approve the change
+    by merging the PR; this command is the webhook's polling stand-in
+    (ground truth: no public URL is required for the demo).
+
+    Returns the number of flags archived (0 on dry-run).
+    """
+    import json as _json
+    from reaper import webhook as wh
+
+    store = wh.ProcessedStore(repo_root / ".flag_reaper" / "merged_prs.json")
+    pr_repo = env.get("PR_REPO", "JayanthMalladi/flag-reaper-demo-shop")
+    out = _json.loads(_gh_repo_pr_list(
+        pr_repo, ["--state", "merged", "--json", "number,headRefName,mergedAt"]))
+    todo, _skipped = wh.plan_sync(out, store.processed_numbers())
+    if not todo:
+        print_fn("sync: nothing to do (no un-archived merged reap PRs)")
+        return 0
+    client = make_client(env)
+    archived = 0
+    for row in todo:
+        seeded = wh.parse_reap_branch(row.get("headRefName"))
+        if seeded is None:
+            continue
+        if dry_run:
+            print_fn(f"[dry] would archive+tag {seeded} (PR #{row.get('number')})")
+            continue
+        res = wh.archive_flag(client, seeded)
+        store.mark_processed(row.get("number"), seeded)
+        archived += 1
+        print_fn(f"archived+tagged '{seeded}' (feature {res['feature_id']}, "
+                 f"PR #{row.get('number')})")
+    if not dry_run:
+        store.save()
+    client.close()
+    return archived
+
+
+def _gh_repo_pr_list(repo: str, extra: List[str]) -> str:
+    """Run ``gh pr list ... --repo <repo>`` (no live Flagsmith involved)."""
+    from reaper.pr import gh as _gh_run
+    return _gh_run(["pr", "list", *extra, "--repo", repo])
+
+
 def _looks_ts(path: Path) -> bool:
     return path.name.endswith(".ts")
 
@@ -337,9 +387,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                        help="run the demo-app test suites on the reaped tree and "
                             "open the reap PR (private demo repo; archive happens "
                             "on merge via the webhook, not here)")
+    p_sync = sub.add_parser(
+        "sync",
+        help="archive+tag reap flags for merged PRs (webhook fallback, no public URL)")
+    p_sync.add_argument("--repo", default=None,
+                       help="owner/name of the demo repo (default: $PR_REPO)")
+    p_sync.add_argument("--dry-run", action="store_true",
+                       help="show which flags would be archived; change nothing")
     args = ap.parse_args(argv)
 
     env = {**load_env(), **os.environ}  # os.environ wins
+    if args.cmd == "sync" and args.repo:
+        env["PR_REPO"] = args.repo
     repo_root = Path(__file__).resolve().parents[1]
 
     if args.cmd == "scan":
@@ -348,6 +407,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args.cmd == "reap":
         reap(env, repo_root, args.seeded_name, archive=not args.keep,
              dry_run=args.dry_run, pr_mode=args.pr)
+    elif args.cmd == "sync":
+        sync(env, repo_root, dry_run=args.dry_run)
     else:
         ap.print_help()
         return 2
