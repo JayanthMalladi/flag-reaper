@@ -27,7 +27,7 @@ from reaper.testprune import prune_test_text, is_test_file
 from codemod.ts import reap_ts
 from codemod.py import reap_py
 
-__all__ = ["main", "load_env", "login_token", "scan", "reap", "sync"]
+__all__ = ["main", "load_env", "login_token", "scan", "reap", "sync", "serve"]
 
 # The 6-flag table order from CONTRACT.md (canonical ordering for `scan` output).
 _CANONICAL_SEEDED_ORDER = [
@@ -158,6 +158,45 @@ def scan(env: dict, repo_root: Path, print_fn=print,
     return len(features)
 
 
+def report_rows(env: dict, repo_root: Path) -> List[dict]:
+    """Live report data for the page: one row per flag (same source as
+    ``scan`` — features + feature states + code refs + snapshot days-stable).
+
+    Returns dicts shaped for :func:`reaper.report.build_report_html`:
+    ``{name, feature_id, class, days_stable, refs, values}``.
+    """
+    from reaper.snapshots import SnapshotStore
+
+    client = make_client(env)
+    demo = repo_root / _DEMO_REL
+    stale_days = int(env.get("STALE_DAYS", "0"))
+    client.environments()
+    store = SnapshotStore()
+    rows: List[dict] = []
+    try:
+        for f in client.features():
+            states = client.feature_states(f.id)
+            refs = scan_flag_refs(demo, f.code_name, f.name,
+                                   exclude_files=_EXCLUDE_FILES)
+            cls = classify(f, states, refs, stale_days=stale_days)
+            days = store.days_stable(f.id, states)
+            store.record([(f.id, f.name, states)])
+            rows.append({
+                "name": f.name,
+                "feature_id": f.id,
+                "class": cls.value,
+                "days_stable": days,
+                "refs": refs,
+                "values": dict(states),   # env_key -> enabled (same map classify used)
+            })
+        rows.sort(key=lambda r: [c for c in ("ROLLED_OUT", "DEAD", "UNUSED",
+                                             "ACTIVE")].index(r["class"]))
+    finally:
+        store.close()
+        client.close()
+    return rows
+
+
 def _is_stale_report(store, feature_id, states, stale_days: int) -> bool:
     """A reaped-class flag with refs is *stale* when its stable run predates
     now - stale_days. At the demo's 0-day threshold everything is fresh."""
@@ -173,7 +212,8 @@ def _is_stale_report(store, feature_id, states, stale_days: int) -> bool:
 # ------------------------------------------------------------------ reap
 
 def reap(env: dict, repo_root: Path, seeded_name: str,
-         archive: bool = True, dry_run: bool = False, pr_mode: bool = False) -> int:
+         archive: bool = True, dry_run: bool = False, pr_mode: bool = False,
+         print_fn=print) -> int:
     """Reap a rolled_out or dead flag: inline + collapse its branches in demo-app
     source, then disable its feature states (and optionally archive the feature).
 
@@ -232,7 +272,7 @@ def reap(env: dict, repo_root: Path, seeded_name: str,
             new_text = "\r\n".join(new.split("\n")) if is_crlf else new
             if not dry_run:
                 path.write_bytes(new_text.encode("utf-8"))
-            print(f"  {'[dry] ' if dry_run else ''}reaped {path.relative_to(repo_root)}")
+            print_fn(f"  {'[dry] ' if dry_run else ''}reaped {path.relative_to(repo_root)}")
             rewritten += 1
 
     # PR mode: run both demo-app suites on the reaped tree, then open the PR.
@@ -250,7 +290,7 @@ def reap(env: dict, repo_root: Path, seeded_name: str,
         store.close()
         url = prmod.open_reap_pr(
             repo_root, demo, f.name, cls.value, days, refs, rewritten, results)
-        print(f"PR: {url}")
+        print_fn(f"PR: {url}")
         client.close()
         return rewritten
 
@@ -262,8 +302,8 @@ def reap(env: dict, repo_root: Path, seeded_name: str,
         _archive_feature(client, f.id)
     client.close()
     action = "archived" if (not dry_run and archive) else ("[dry] " if dry_run else "[code-only] ")
-    print(f"reaped '{seeded_name}' ({cls.value}, inline={inline_value}) -> "
-          f"{rewritten} file(s) rewritten; {action}")
+    print_fn(f"reaped '{seeded_name}' ({cls.value}, inline={inline_value}) -> "
+             f"{rewritten} file(s) rewritten; {action}")
     return rewritten
 
 
@@ -360,6 +400,60 @@ def _gh_repo_pr_list(repo: str, extra: List[str]) -> str:
     return _gh_run(["pr", "list", *extra, "--repo", repo])
 
 
+# ------------------------------------------------------------------ serve (report page)
+
+def serve(env: dict, repo_root: Path, port: int = 8000, host: str = "0.0.0.0"):
+    """``flag-reaper serve`` — the one-page HTML report + Reap button.
+
+    Ground truth (Prompt C+D step 3): plain and fast, no framework. The page
+    is built live from :func:`report_rows`; the **Reap** button POSTs to
+    ``/api/reap`` which runs the *same* :func:`reap` code the CLI uses
+    (``pr_mode=True`` -> demo-app suites green, branch, open the PR).
+    """
+    import uvicorn
+    from fastapi import FastAPI, HTTPException, Request
+    from fastapi.responses import HTMLResponse, JSONResponse
+
+    from reaper.report import build_report_html
+
+    app = FastAPI(title="Flag Reaper report")
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> str:
+        stale_days = int(env.get("STALE_DAYS", "0"))
+        return build_report_html(report_rows(env, repo_root), stale_days=stale_days)
+
+    @app.get("/api/flags")
+    def api_flags() -> JSONResponse:
+        return JSONResponse(report_rows(env, repo_root))
+
+    @app.post("/api/reap")
+    async def api_reap(request: Request) -> JSONResponse:
+        body = await request.json()
+        flag = (body or {}).get("flag")
+        if not flag:
+            raise HTTPException(status_code=400, detail="missing 'flag'")
+        # SAME code path as `flag-reaper reap <flag> --pr`.
+        captured: List[str] = []
+        try:
+            rewritten = reap(env, repo_root, flag, pr_mode=True,
+                             print_fn=lambda m: captured.append(m))
+        except SystemExit as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        pr_url = next((ln.split("PR: ", 1)[1] for ln in captured
+                       if ln.startswith("PR: ")), None)
+        return JSONResponse({
+            "flag": flag,
+            "files": rewritten,
+            "pr_url": pr_url,
+            "note": "reap PR opened (or updated). Merge it, then run "
+                    "`flag-reaper sync` to archive+tag the flag.",
+        })
+
+    print(f"serving report on http://{host}:{port}/")
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
 def _looks_ts(path: Path) -> bool:
     return path.name.endswith(".ts")
 
@@ -394,6 +488,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                        help="owner/name of the demo repo (default: $PR_REPO)")
     p_sync.add_argument("--dry-run", action="store_true",
                        help="show which flags would be archived; change nothing")
+    p_serve = sub.add_parser("serve", help="serve the one-page HTML report + Reap button")
+    p_serve.add_argument("--port", type=int, default=None)
+    p_serve.add_argument("--host", default=None)
     args = ap.parse_args(argv)
 
     env = {**load_env(), **os.environ}  # os.environ wins
@@ -409,6 +506,9 @@ def main(argv: Optional[List[str]] = None) -> int:
              dry_run=args.dry_run, pr_mode=args.pr)
     elif args.cmd == "sync":
         sync(env, repo_root, dry_run=args.dry_run)
+    elif args.cmd == "serve":
+        serve(env, repo_root, port=args.port or int(env.get("REAPER_PORT", "8000")),
+              host=args.host or "0.0.0.0")
     else:
         ap.print_help()
         return 2
