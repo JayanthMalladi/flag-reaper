@@ -273,7 +273,15 @@ def prepare_pr(repo_root: Path, demo_app: Path, repo: str, branch: str,
         _git(["reset", "--hard", "origin/main"], ws)
         _archive_baseline(repo_root, ws)
         _git(["add", "-A"], ws)
-        _git(["commit", "--amend", "--no-edit", "--allow-empty"], ws, check=False)
+        # If the seeded baseline differs from remote main, commit it as a CHILD
+        # of origin/main — NEVER amend. Amending an (orphan) root rewrites the
+        # root object, so the reap branch built off it shares no ancestry with
+        # remote main ("branch has no history in common with main"). Then push
+        # main so remote main == this baseline root; the branch shares that root.
+        if _git(["status", "--porcelain"], ws).strip() != "":
+            _git(["commit", "-m", "demo-app baseline (seeded, all six flags)"],
+                 ws)
+        _git(["push", "-f", "origin", "main"], ws, check=False)
 
     # branch: main + the reaped working tree
     _git(["checkout", "-B", branch], ws)
