@@ -1,0 +1,30 @@
+# PR CI for the Flag Reaper demo shop: every reap PR must show both demo-app
+# suites green ("with the test suite green in CI" — the demo moment, step 2).
+name: demo-app tests
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  ts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npx tsc -p tsconfig.json
+      - run: node --test tests/shop.test.js
+  py:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install fastapi httpx uvicorn pytest
+      - run: python -m pytest pyapp/tests -q

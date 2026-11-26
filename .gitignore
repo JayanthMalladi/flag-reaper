@@ -31,3 +31,4 @@ build/
 reaped/
 demo-app/.env
 .venv2/
+.pr_mirror/

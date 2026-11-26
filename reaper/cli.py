@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
+import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import httpx
 
@@ -171,7 +173,7 @@ def _is_stale_report(store, feature_id, states, stale_days: int) -> bool:
 # ------------------------------------------------------------------ reap
 
 def reap(env: dict, repo_root: Path, seeded_name: str,
-         archive: bool = True, dry_run: bool = False) -> int:
+         archive: bool = True, dry_run: bool = False, pr_mode: bool = False) -> int:
     """Reap a rolled_out or dead flag: inline + collapse its branches in demo-app
     source, then disable its feature states (and optionally archive the feature).
 
@@ -233,6 +235,25 @@ def reap(env: dict, repo_root: Path, seeded_name: str,
             print(f"  {'[dry] ' if dry_run else ''}reaped {path.relative_to(repo_root)}")
             rewritten += 1
 
+    # PR mode: run both demo-app suites on the reaped tree, then open the PR.
+    # Archiving is deliberately NOT done here — the merge webhook (step 2)
+    # archives + tags the flag once a human approves the PR.
+    if pr_mode:
+        if dry_run:
+            raise SystemExit("--pr and --dry-run conflict: a PR requires the reaped tree")
+        from reaper import pr as prmod
+        from reaper.snapshots import SnapshotStore
+        results = _run_demo_app_tests(repo_root)
+        store = SnapshotStore()
+        days = store.days_stable(f.id, states)
+        store.record([(f.id, f.name, states)])
+        store.close()
+        url = prmod.open_reap_pr(
+            repo_root, demo, f.name, cls.value, days, refs, rewritten, results)
+        print(f"PR: {url}")
+        client.close()
+        return rewritten
+
     # Flagsmith side of a reap: archive the feature (reversible). We do NOT disable
     # the states — inlining the surviving value hardcodes it in code, so the live
     # state must keep matching what the reaped code now always does. `--keep`
@@ -244,6 +265,42 @@ def reap(env: dict, repo_root: Path, seeded_name: str,
     print(f"reaped '{seeded_name}' ({cls.value}, inline={inline_value}) -> "
           f"{rewritten} file(s) rewritten; {action}")
     return rewritten
+
+
+def _run_demo_app_tests(repo_root: Path, timeout: int = 600) -> Dict[str, dict]:
+    """Run both demo-app suites on the (possibly reaped) working tree.
+
+    Returns {'ts': parsed, 'py': parsed} (reaper.pr.parse_test_summary shape).
+    npm install runs only when node_modules is missing (fresh-clone safety).
+    """
+    from reaper.pr import parse_test_summary
+    demo = repo_root / _DEMO_REL
+    repo_py = repo_root / ".venv" / "Scripts" / "python.exe"
+    if not repo_py.exists():
+        repo_py = Path(sys.executable)
+
+    py_proc = subprocess.run(
+        [str(repo_py), "-m", "pytest", str(demo / "pyapp" / "tests"), "-q"],
+        cwd=str(repo_root), capture_output=True, text=True, timeout=timeout)
+    py_tail = (py_proc.stdout or py_proc.stderr or "").strip().splitlines()
+    py_tail = "\n".join(py_tail[-4:])
+
+    ts_dir = demo
+    if not (ts_dir / "node_modules").exists():
+        subprocess.run(["npm", "install", "--no-audit", "--no-fund"],
+                       cwd=str(ts_dir), capture_output=True, text=True,
+                       timeout=timeout)
+    ts_out = ""
+    tsc = subprocess.run(["npx", "tsc", "-p", "tsconfig.json"], cwd=str(ts_dir),
+                         capture_output=True, text=True, timeout=timeout)
+    if tsc.returncode != 0:
+        ts_out = f"tsc failed:\n{tsc.stderr[:500]}"
+    else:
+        node = subprocess.run(["node", "--test", "tests/shop.test.js"], cwd=str(ts_dir),
+                              capture_output=True, text=True, timeout=timeout)
+        ts_out = node.stdout or ""
+    return {"ts": parse_test_summary(ts_out, "ts"),
+            "py": parse_test_summary(py_tail, "py")}
 
 
 def _archive_feature(client, feature_id):
@@ -276,6 +333,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                        help="do NOT disable/archive in Flagsmith (code-only reap)")
     p_reap.add_argument("--dry-run", action="store_true",
                        help="show the files that would change; write nothing")
+    p_reap.add_argument("--pr", action="store_true",
+                       help="run the demo-app test suites on the reaped tree and "
+                            "open the reap PR (private demo repo; archive happens "
+                            "on merge via the webhook, not here)")
     args = ap.parse_args(argv)
 
     env = {**load_env(), **os.environ}  # os.environ wins
@@ -285,7 +346,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         scan(env, repo_root, stale_days=args.stale_days,
              db_url=args.db_url, no_snapshot=args.no_snapshot)
     elif args.cmd == "reap":
-        reap(env, repo_root, args.seeded_name, archive=not args.keep, dry_run=args.dry_run)
+        reap(env, repo_root, args.seeded_name, archive=not args.keep,
+             dry_run=args.dry_run, pr_mode=args.pr)
     else:
         ap.print_help()
         return 2
