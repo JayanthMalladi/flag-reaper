@@ -97,7 +97,7 @@ def _ordered(seeded: List[str]) -> List[str]:
 
 def scan(env: dict, repo_root: Path, print_fn=print,
          stale_days: Optional[int] = None, db_url: Optional[str] = None,
-         no_snapshot: bool = False) -> int:
+         no_snapshot: bool = False, markdown: bool = False) -> int:
     """Print one line per seeded flag:
     `<name>  <CLASS>  refs=N [stable since ts (Dd) | unknown] [STALE]`.
 
@@ -127,6 +127,15 @@ def scan(env: dict, repo_root: Path, print_fn=print,
         audit_lines = [f"audit[{e.id}] {e.created_date} {e.description}" for e in rows]
         if not rows:
             audit_lines = ["audit(--db-url: no rows / unreachable — best-effort)"]
+
+    if markdown:
+        # The GitHub Action's issue-comment body: one grouped markdown table
+        # (reuses the tested build_scan_comment). Reuse report_rows so the
+        # comment and the served page draw from the same live data.
+        from reaper.report import build_scan_comment
+        rows = report_rows(env, repo_root, stale_days=stale_days)
+        print_fn(build_scan_comment(rows, stale_days=stale_days))
+        return len(rows)
 
     seen = []
     for f in features:
@@ -158,7 +167,8 @@ def scan(env: dict, repo_root: Path, print_fn=print,
     return len(features)
 
 
-def report_rows(env: dict, repo_root: Path) -> List[dict]:
+def report_rows(env: dict, repo_root: Path,
+                stale_days: Optional[int] = None) -> List[dict]:
     """Live report data for the page: one row per flag (same source as
     ``scan`` — features + feature states + code refs + snapshot days-stable).
 
@@ -169,7 +179,8 @@ def report_rows(env: dict, repo_root: Path) -> List[dict]:
 
     client = make_client(env)
     demo = repo_root / _DEMO_REL
-    stale_days = int(env.get("STALE_DAYS", "0"))
+    if stale_days is None:
+        stale_days = int(env.get("STALE_DAYS", "0"))
     client.environments()
     store = SnapshotStore()
     rows: List[dict] = []
@@ -471,6 +482,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                             "(self-hosted Track-3 adapter)")
     p_scan.add_argument("--no-snapshot", action="store_true",
                        help="do not record this scan in the sqlite snapshot store")
+    p_scan.add_argument("--markdown", action="store_true",
+                       help="print the issue-comment body (grouped markdown "
+                            "table) instead of per-line — what the GitHub "
+                            "Action posts as the weekly-scan comment")
     p_reap = sub.add_parser("reap", help="inline+collapse a rolled_out/dead flag")
     p_reap.add_argument("seeded_name")
     p_reap.add_argument("--keep", action="store_true",
@@ -500,7 +515,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.cmd == "scan":
         scan(env, repo_root, stale_days=args.stale_days,
-             db_url=args.db_url, no_snapshot=args.no_snapshot)
+             db_url=args.db_url, no_snapshot=args.no_snapshot,
+             markdown=args.markdown)
     elif args.cmd == "reap":
         reap(env, repo_root, args.seeded_name, archive=not args.keep,
              dry_run=args.dry_run, pr_mode=args.pr)

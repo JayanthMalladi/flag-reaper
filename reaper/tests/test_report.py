@@ -50,3 +50,25 @@ def test_report_is_plain_and_fast_no_framework():
     html = build_report_html(_rows(), stale_days=0)
     assert "<script src=" not in html   # no framework script tags
     assert "fetch(" in html             # vanilla JS only
+
+
+def test_build_scan_comment_groups_by_class_with_reapable_cue():
+    from reaper.report import build_scan_comment
+    md = build_scan_comment(_rows(), stale_days=0)
+    # a header + one section per present class
+    assert "Flag Reaper weekly scan" in md
+    for cls in ("ROLLED_OUT", "DEAD", "UNUSED", "ACTIVE"):
+        assert cls in md
+    # every flag listed with its class + refs
+    assert "new_checkout_flow" in md and "27 refs" in md
+    assert "fast_shipping" in md
+    # the actionable cue points at the reapable flags
+    assert "safe to reap" in md
+    # it's a markdown table (the issue comment is copy-pasteable)
+    assert "| flag |" in md and "| --- |" in md
+
+
+def test_build_scan_comment_empty_rows():
+    from reaper.report import build_scan_comment
+    md = build_scan_comment([], stale_days=0)
+    assert "no flags" in md.lower()

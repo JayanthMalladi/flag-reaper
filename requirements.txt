@@ -1,0 +1,5 @@
+# Runtime deps for the flag-reaper CLI (the GitHub Action installs these to
+# run `flag-reaper scan`). fastapi/uvicorn power `flag-reaper serve`.
+httpx>=0.27,<1
+fastapi>=0.110
+uvicorn>=0.29

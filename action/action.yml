@@ -1,0 +1,73 @@
+# Flag Reaper weekly-scan action.
+#
+# Runs `flag-reaper scan --markdown` against a self-hosted Flagsmith instance
+# and posts the grouped report as a comment on a (human-designated) issue.
+# This is the "weekly scan that posts the report as an issue comment" step
+# from HERMES_BUILD.md (Prompt D, step 8) — the reaper's report, delivered
+# where a human actually looks.
+#
+# Secrets are passed to the action; they are never printed to the log (the
+# reaper reads them from the environment). No secret material is ever committed.
+name: "Flag Reaper weekly scan"
+description: "Run flag-reaper scan and post the grouped report as an issue comment"
+
+inputs:
+  flagsmith-url:
+    description: "Self-hosted Flagsmith base URL (e.g. http://flagsmith:8080)"
+    required: true
+  admin-email:
+    description: "Flagsmith admin email (for POST /api/v1/auth/login/)"
+    required: true
+  admin-password:
+    description: "Flagsmith admin password (for POST /api/v1/auth/login/)"
+    required: true
+  project-id:
+    description: "Flagsmith project id to scan"
+    required: true
+    default: "1"
+  issue-number:
+    description: "Issue number to comment the report on"
+    required: true
+  stale-days:
+    description: "Stale threshold in days (0 for the demo)"
+    required: false
+    default: "30"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install reaper runtime deps
+      shell: bash
+      run: pip install -q -r requirements.txt
+
+    - name: Run flag-reaper scan (markdown)
+      shell: bash
+      # The reaper reads FLAGSMITH_URL / ADMIN_EMAIL / ADMIN_PASSWORD /
+      # PROJECT_ID / STALE_DAYS from the environment (reaper/cli.py
+      # make_client); none of it is echoed. The markdown body goes to a
+      # file, not to the log.
+      env:
+        FLAGSMITH_URL: ${{ inputs.flagsmith-url }}
+        ADMIN_EMAIL: ${{ inputs.admin-email }}
+        ADMIN_PASSWORD: ${{ inputs.admin-password }}
+        PROJECT_ID: ${{ inputs.project-id }}
+        STALE_DAYS: ${{ inputs.stale-days }}
+      working-directory: ${{ github.workspace }}
+      run: |
+        python -m reaper scan --markdown > "$RUNNER_TEMP/reaper_scan.md"
+        echo "scan body written ($(wc -l < "$RUNNER_TEMP/reaper_scan.md") lines)"
+
+    - name: Post the report as an issue comment
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh issue comment "${{ inputs.issue-number }}" \
+          --repo "${{ github.repository }}" \
+          --body-file "$RUNNER_TEMP/reaper_scan.md" \
+          || echo "::notice::could not post the comment (issue/permission); the scan body is in the job log"

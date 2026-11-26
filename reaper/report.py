@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Sequence
 
-__all__ = ["FLAG_CLASSES", "REAPABLE", "build_report_html"]
+__all__ = ["FLAG_CLASSES", "REAPABLE", "build_report_html", "build_scan_comment"]
 
 #: Report order: the reapable classes first, then the context classes.
 FLAG_CLASSES = ("ROLLED_OUT", "DEAD", "UNUSED", "ACTIVE")
@@ -110,3 +110,46 @@ merges it, then <code>flag-reaper sync</code> archives the flag.</p>
 <script>{_reap_js()}</script>
 </body></html>
 """
+
+
+def build_scan_comment(rows: Sequence[Dict[str, Any]], stale_days: int = 0) -> str:
+    """Markdown body for the weekly-scan GitHub Action's issue comment.
+
+    Same source data as the HTML page; rendered as a copy-pasteable markdown
+    table grouped by class, with the actionable cue pointing at the flags
+    that are safe to reap. Plain text — the Action posts it verbatim.
+    """
+    if not rows:
+        return ("# Flag Reaper weekly scan\n\n"
+                "No flags found in the project. Nothing to report this week.")
+    by_class: Dict[str, List[Dict[str, Any]]] = {c: [] for c in FLAG_CLASSES}
+    for r in rows:
+        by_class.setdefault(r["class"], []).append(r)
+
+    lines = ["# Flag Reaper weekly scan", ""]
+    for cls in FLAG_CLASSES:
+        items = by_class.get(cls, [])
+        if not items:
+            continue
+        cue = " — safe to reap" if cls in REAPABLE else ""
+        lines.append(f"## {cls}{cue}")
+        lines.append("")
+        lines.append("| flag | class | refs | days stable |")
+        lines.append("| --- | --- | --- | --- |")
+        for r in items:
+            days = r.get("days_stable")
+            lines.append(f"| `{r['name']}` | {r['class']} | "
+                         f"{r.get('refs', 0)} refs | "
+                         f"{days if days is not None else 'unknown'} |")
+        lines.append("")
+    reapable = [r["name"] for r in rows if r["class"] in REAPABLE]
+    if reapable:
+        lines.append(
+            "> **" + ", ".join(f"`{n}`" for n in reapable) +
+            "** are safe to reap. Run `flag-reaper reap <flag> --pr` "
+            "(or the Reap button on the served report) to open the code-cleanup PR.")
+    else:
+        lines.append("> No flags are safe to reap this week.")
+    lines.append("")
+    lines.append(f"_Stale threshold: {stale_days} day(s). _")
+    return "\n".join(lines)

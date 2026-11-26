@@ -1,0 +1,36 @@
+# Weekly Flag Reaper scan — posts the grouped report to a designated issue.
+#
+# The "weekly scan that posts the report as an issue comment" step
+# (HERMES_BUILD.md, Prompt D step 8). It drives the composite action in
+# ./action (same repo). Secrets are repo/org secrets, never committed.
+#
+# To enable: create a persistent issue (e.g. "Flag Reaper weekly scan") and
+# set these org secrets: FLAGSITH_ADMIN_EMAIL, FLAGSITH_ADMIN_PASSWORD.
+name: Flag Reaper weekly scan
+
+on:
+  schedule:
+    # Mondays 09:00 UTC
+    - cron: "0 9 * * 1"
+  workflow_dispatch: {}   # and on-demand
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    # Only run on the default branch so the comment lands where the demo is.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the action imports the reaper package in-repo
+
+      - name: Run the weekly-scan action
+        # ./action@main = the composite action in this repo (action/action.yml).
+        uses: ./action@main
+        with:
+          flagsmith-url: "http://localhost:8080"   # override via secret/flag in prod
+          admin-email: ${{ secrets.FLAGSITH_ADMIN_EMAIL }}
+          admin-password: ${{ secrets.FLAGSITH_ADMIN_PASSWORD }}
+          project-id: "1"
+          issue-number: "1"
+          stale-days: "0"
