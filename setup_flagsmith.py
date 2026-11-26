@@ -154,8 +154,18 @@ def main():
             return api.post("/api/v1/auth/login/",
                             {"email": admin_email, "password": admin_password})
 
-        login = do_login()
-        tok = login.get("key") or login.get("token")
+        login, tok = None, None
+        try:
+            login = do_login()
+            tok = login.get("key") or login.get("token")
+        except RuntimeError as e:
+            # A login that 400/401's is expected on a TRULY fresh instance
+            # (no admin user exists yet). Don't let that traceback — fall
+            # through to the register-then-relogin best-effort below.
+            if not fresh:
+                raise  # a configured instance SHOULD log in; surface the error
+            print(f"first login attempt: {str(e)[:80]}")
+
         if not tok and fresh:
             # Truly fresh: try to register the first admin, then log in.
             try:
@@ -166,11 +176,19 @@ def main():
                 print(f"register endpoint unavailable on this build "
                       f"({str(e)[:80]}): create the admin in the Flagsmith "
                       f"Web UI (http://localhost:8080) once, then re-run.")
-            login = do_login()
-            tok = login.get("key") or login.get("token")
+            try:
+                login = do_login()
+                tok = login.get("key") or login.get("token")
+            except RuntimeError:
+                login, tok = None, None
         api.token = tok
         if not api.token:
-            print("login did not return a token:", str(login)[:200]); sys.exit(3)
+            print("login did not return a token.")
+            print("On a fresh Flagsmith the first admin must be created ONCE in the "
+                  "Web UI (http://localhost:8080), then put ADMIN_EMAIL/ADMIN_PASSWORD "
+                  "in .env (or re-run against a configured instance). The OSS "
+                  "register endpoint is 405 on this build.")
+            sys.exit(5)
         print(f"login ok as {admin_email} (admin token held in memory, not printed)")
 
     # --- 3) org + org key (OSS-build tolerant) ---
