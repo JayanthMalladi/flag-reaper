@@ -27,7 +27,7 @@ from reaper.testprune import prune_test_text, is_test_file
 from codemod.ts import reap_ts
 from codemod.py import reap_py
 
-__all__ = ["main", "load_env", "login_token", "scan", "reap", "sync", "serve"]
+__all__ = ["main", "load_env", "login_token", "scan", "reap", "reap_llm", "sync", "serve"]
 
 # The 6-flag table order from CONTRACT.md (canonical ordering for `scan` output).
 _CANONICAL_SEEDED_ORDER = [
@@ -318,6 +318,119 @@ def reap(env: dict, repo_root: Path, seeded_name: str,
     return rewritten
 
 
+def reap_llm(env: dict, repo_root: Path, seeded_name: str,
+             llm_call=None, print_fn=print, dry_run: bool = False) -> int:
+    """LLM-fallback reap: for a pattern the deterministic codemod can't handle
+    cleanly, ask Claude (sonnet, effort high) for a diff; apply it ONLY if the
+    demo-app tests pass, otherwise open the PR as a DRAFT with the reason.
+
+    Reuses the same `pr.open_reap_pr` code as `reap --pr` (now with draft/reason),
+    and the same `_run_demo_app_tests` suite gate. `llm_call` is the injectable
+    LLM seam (defaults to the real Anthropic-backed call when ANTHROPIC_API_KEY
+    is set, else it degrades to a draft PR — the spec's mandated fallback).
+    """
+    from reaper import llm_fallback
+    from reaper import pr as prmod
+    from reaper.snapshots import SnapshotStore
+
+    client = make_client(env)
+    demo = repo_root / _DEMO_REL
+    f = next((x for x in client.features() if x.name == seeded_name), None)
+    if f is None:
+        raise SystemExit(f"seeded name '{seeded_name}' not found in project")
+    states = client.feature_states(f.id)
+    refs = scan_flag_refs(demo, f.code_name, f.name, exclude_files=_EXCLUDE_FILES)
+    cls = classify(f, states, refs)
+    if cls == Class.ROLLED_OUT:
+        inline_value = True
+    elif cls == Class.DEAD:
+        inline_value = False
+    else:
+        raise SystemExit(f"cannot LLM-reap '{seeded_name}': class is {cls.value} "
+                         f"(only rolled_out/dead are reapable)")
+
+    # Read the source files that reference the flag (the ones to hand the LLM).
+    files: Dict[str, str] = {}
+    files_by_file = scan_flag_refs_by_file(
+        demo, f.code_name, f.name, exclude_files=_EXCLUDE_FILES)
+    for p, _n in sorted(files_by_file.items()):
+        suffix = p.suffix
+        is_lang = ("py" if suffix == ".py" else
+                   "ts" if suffix in (".ts", ".js") else None)
+        if is_lang is None:
+            continue
+        text = p.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        files[str(p.relative_to(repo_root))] = text
+    # language is determined from the dominant ref (demo-app is TS + Py)
+    dom_lang = "ts" if any(k.endswith((".ts", ".js")) for k in files) else "py"
+
+    if llm_call is None:
+        try:
+            llm_call = llm_fallback.make_anthropic_llm_call()
+        except llm_fallback.LlmUnavailable as e:
+            # No key / no SDK / no network: degrade to a call that always
+            # raises LlmUnavailable, so llm_reap's catch parks it as a draft
+            # with the reason instead of crashing the CLI.
+            _why = str(e)
+
+            def _unavailable(system, user, schema, effort):
+                raise llm_fallback.LlmUnavailable(_why)
+
+            llm_call = _unavailable
+
+    store = SnapshotStore()
+    days = store.days_stable(f.id, states)
+    store.record([(f.id, f.name, states)])
+    store.close()
+
+    # Persist the LLM-edited tree to the demo source before the real test run,
+    # so both demo-app suites exercise the reaped source.
+    def persist(rewritten):
+        for rel, new_text in rewritten.items():
+            target = repo_root / rel
+            if target.exists():
+                target.write_text(new_text, encoding="utf-8")
+
+    def run_tests():
+        return _run_demo_app_tests(repo_root)
+
+    def pr_opener(demo_root, seeded, cls_val, days_stable, refs_removed,
+                  files_rewritten, tests, draft, reason):
+        # The LLM-fallback PR flow: same open_reap_pr as `reap --pr`, now with
+        # draft + reason so an un-passing rewrite parks as a draft, not a crash.
+        # dry_run (LLM-fallback path) skips the live gh call; we return a marker.
+        if dry_run:
+            return f"dry-run:reap/{seeded}"
+        return prmod.open_reap_pr(
+            repo_root, demo_root, seeded, cls_val, days_stable,
+            refs_removed, files_rewritten, tests,
+            dry_run=False, draft=draft, reason=reason)
+
+    out = llm_fallback.llm_reap(
+        llm_call=llm_call,
+        files=files,
+        code_name=f.code_name,
+        seeded_name=f.name,
+        inline_value=inline_value,
+        lang=dom_lang,
+        run_tests=run_tests,
+        pr_opener=pr_opener,
+        seeded_class=cls.value,
+        days_stable=days,
+        refs_removed=refs,
+        files_rewritten=len(files),
+        demo=demo,
+        persist_files=None if dry_run else persist,
+    )
+    client.close()
+    verdict = "DRAFT PR" if out["draft"] else "PR"
+    print_fn(f"LLM-reaped '{seeded_name}' ({cls.value}, inline={inline_value}) -> {verdict}")
+    if out["reason"]:
+        print_fn(f"  reason: {out['reason']}")
+    print_fn(f"  URL: {out['url']}")
+    return len(out["files"])
+
+
 def _run_demo_app_tests(repo_root: Path, timeout: int = 600) -> Dict[str, dict]:
     """Run both demo-app suites on the (possibly reaped) working tree.
 
@@ -496,6 +609,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                        help="run the demo-app test suites on the reaped tree and "
                             "open the reap PR (private demo repo; archive happens "
                             "on merge via the webhook, not here)")
+    p_reap.add_argument("--llm", action="store_true",
+                       help="LLM-fallback reap: ask Claude (sonnet, effort high) "
+                            "for the diff for a pattern the deterministic codemod "
+                            "can't handle; apply it ONLY if the demo-app tests pass, "
+                            "else leave the PR as a draft with the reason")
     p_sync = sub.add_parser(
         "sync",
         help="archive+tag reap flags for merged PRs (webhook fallback, no public URL)")
@@ -518,8 +636,14 @@ def main(argv: Optional[List[str]] = None) -> int:
              db_url=args.db_url, no_snapshot=args.no_snapshot,
              markdown=args.markdown)
     elif args.cmd == "reap":
-        reap(env, repo_root, args.seeded_name, archive=not args.keep,
-             dry_run=args.dry_run, pr_mode=args.pr)
+        if args.llm:
+            # LLM-fallback path: same suite gate + PR layer, but the rewrite
+            # comes from Claude and parks as a draft if it doesn't pass tests.
+            reap_llm(env, repo_root, args.seeded_name,
+                     dry_run=args.dry_run)
+        else:
+            reap(env, repo_root, args.seeded_name, archive=not args.keep,
+                 dry_run=args.dry_run, pr_mode=args.pr)
     elif args.cmd == "sync":
         sync(env, repo_root, dry_run=args.dry_run)
     elif args.cmd == "serve":

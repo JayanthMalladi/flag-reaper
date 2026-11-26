@@ -320,15 +320,19 @@ def open_reap_pr(repo_root: Path, demo_app: Path, seeded_name: str,
                  cls_value: str, days_stable: Optional[int],
                  refs_removed: int, files_rewritten: int,
                  test_results: Dict[str, dict],
-                 dry_run: bool = False) -> str:
+                 dry_run: bool = False, draft: bool = False,
+                 reason: str = "") -> str:
     """Run the full PR flow; return the PR URL (or '' on dry run).
 
     test_results: {'ts': parsed, 'py': parsed} from parse_test_summary.
-    Refuses to open when either suite is red.
+    A NON-draft PR refuses to open when either suite is red. A DRAFT PR is the
+    LLM-fallback's parking spot: when the rewrite did NOT pass the tests (or
+    the LLM could not produce one at all), the PR is still opened — but as a
+    draft, with ``reason`` written into the body so a human can finish it.
     """
     ts = test_results.get("ts", {})
     py = test_results.get("py", {})
-    if not ts.get("ok") or not py.get("ok"):
+    if not draft and (not ts.get("ok") or not py.get("ok")):
         raise RuntimeError(
             "demo-app tests are not green; refusing to open the reap PR "
             f"(ts={test_summary_compact(ts)}, py={test_summary_compact(py)})")
@@ -352,8 +356,23 @@ def open_reap_pr(repo_root: Path, demo_app: Path, seeded_name: str,
     }]
     body = pr_body(seeded_name, cls_value, rows, days_stable,
                    inline_value=(cls_value == "ROLLED_OUT"))
-    out = gh(["pr", "create", "--repo", repo, "--head", branch,
-              "--title", title, "--body", body,
-              "--base", "main"], cwd=repo_root)
+    args = ["pr", "create", "--repo", repo, "--head", branch,
+            "--title", title, "--body", body, "--base", "main"]
+    if draft:
+        # A draft: mark it, explain why, and don't let the red-test gate block it.
+        args[2] = "DRAFT: " + title
+        why = (reason or
+               "Left as a draft: the automated rewrite did not pass the "
+               "demo-app test suite, so it was not opened for merge.")
+        banner = (
+            "## :warning: DRAFT — automatic flag-reaper (LLM fallback)\n\n"
+            + why + "\n\n"
+            + f"_Demo-app suites: ts {test_summary_compact(ts)} / py "
+            + f"{test_summary_compact(py)}. A human should finish/review before "
+            + f"merging. Merging archives `{seeded_name}` in Flagsmith and tags it "
+            + "`reaped`._\n\n---\n\n")
+        args[6] = banner + body
+        args.append("--draft")
+    out = gh(args, cwd=repo_root)
     url = out.strip().splitlines()[-1] if out.strip() else ""
     return url
