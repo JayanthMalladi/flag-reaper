@@ -111,9 +111,7 @@ def test_theme_dark_early_return_both_branches():
 
 # =========================== legacyDiscountBanner ========================
 def test_discount_banner_ifelse_both_branches():
-    assert get_json("/discount-banner", legacyDiscountBanner=True) == {
-        "banner": "SALE: 20% off everything"
-    }
+    assert get_json("/discount-banner", legacyDiscountBanner=True) == {"banner": "SALE: 20% off everything"}
     assert get_json("/discount-banner", legacyDiscountBanner=False) == {"banner": None}
 
 
@@ -123,9 +121,7 @@ def test_discount_banner_size_ternary_both_branches():
 
 
 def test_discount_banner_copy_early_return_both_branches():
-    assert get_json("/discount-banner/copy", legacyDiscountBanner=True) == {
-        "copy": "Everything must go!"
-    }
+    assert get_json("/discount-banner/copy", legacyDiscountBanner=True) == {"copy": "Everything must go!"}
     assert get_json("/discount-banner/copy", legacyDiscountBanner=False) == {"copy": None}
 
 
@@ -149,10 +145,7 @@ def test_shipping_sla_early_return_both_branches():
 def test_loyalty_ifelse_and_guard():
     assert get_json("/loyalty?amount=100", loyaltyPoints=True) == {"points": 100, "bonus": 10}
     assert get_json("/loyalty?amount=40", loyaltyPoints=True) == {"points": 40, "bonus": 0}
-    assert get_json("/loyalty?amount=100", loyaltyPoints=False) == {
-        "points": None,
-        "bonus": None,
-    }
+    assert get_json("/loyalty?amount=100", loyaltyPoints=False) == {"points": None, "bonus": None}
 
 
 def test_loyalty_bonus_early_return_both_branches():

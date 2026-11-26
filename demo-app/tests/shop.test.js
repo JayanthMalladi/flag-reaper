@@ -140,9 +140,11 @@ test("/loyalty if/else+guard: ON points+bonus, OFF nulls", async () => {
   assert.deepEqual(b, { points: null, bonus: null });
 });
 
-test("/price ternary: loyalty ON subtracts 10%, OFF does not", async () => {
-  assert.equal((await fetchJson(appWith({ newCheckoutFlow: false, loyaltyPoints: true }), "/price/100")).price, 80); // 90 - 10
-  assert.equal((await fetchJson(appWith({ newCheckoutFlow: false, loyaltyPoints: false }), "/price/100")).price, 90); // 90
+test("/price ternary: loyalty ON subtracts 10%, OFF does not (new-flow base)", async () => {
+  // newCheckoutFlow pinned at its rolled-out value so this test is owned by
+  // loyaltyPoints only (the shared /price route is decoupled per flag).
+  assert.equal((await fetchJson(appWith({ newCheckoutFlow: true, loyaltyPoints: true }), "/price/100")).price, 65); // 75 - 10
+  assert.equal((await fetchJson(appWith({ newCheckoutFlow: true, loyaltyPoints: false }), "/price/100")).price, 75); // 75
 });
 
 test("/loyalty/bonus early-return: ON bonus, OFF null", async () => {

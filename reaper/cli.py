@@ -21,6 +21,7 @@ import httpx
 from reaper.flagsmith_client import FlagsmithClient
 from reaper.classify import Class, classify
 from reaper.coderefs import scan_flag_refs, scan_flag_refs_by_file
+from reaper.testprune import prune_test_text, is_test_file
 from codemod.ts import reap_ts
 from codemod.py import reap_py
 
@@ -142,18 +143,32 @@ def reap(env: dict, repo_root: Path, seeded_name: str,
 
     files = scan_flag_refs_by_file(demo, f.code_name, f.name, exclude_files=_EXCLUDE_FILES)
     rewritten = 0
+    # The inlined value hardcodes the SURVIVING branch; the dead branch's value
+    # is its negation — that's the value whose test assertions must be pruned.
+    dead_value = not inline_value
     for path in sorted(files):
         raw = path.read_bytes()
         # Preserve the file's own line endings so the diff shows ONLY the removed
         # branch — never a whole-file CRLF<->LF translation.
         is_crlf = b"\r\n" in raw
         text = raw.decode("utf-8").replace("\r\n", "\n")   # normalise for the codemod
-        if path.suffix == ".ts" or (path.suffix == "" and _looks_ts(path)):
-            new = reap_ts(text, f.code_name, inline_value)
-        elif path.suffix == ".py":
-            new = reap_py(text, f.code_name, inline_value)
+        # Language dispatch. .js test files use TS-style `key: value` override
+        # syntax, so they prune under the "ts" grammar (the pruner keys off `:`
+        # vs `=`). Production source is TS or Python only.
+        if path.suffix == ".py":
+            lang = "py"
+        elif path.suffix in (".ts", ".js") or _looks_ts(path):
+            lang = "ts"
         else:
             continue  # non-code hit (e.g. a doc string) — leave byte-identical
+        if is_test_file(path.name):
+            # Test migration: drop the reaped flag's now-dead-branch assertions
+            # (route lines + py param rows); the source codemod does not run on
+            # test files, so the seam/accessor lines stay green.
+            new = prune_test_text(text, f.code_name, dead_value, lang)
+        else:
+            new = (reap_ts(text, f.code_name, inline_value) if lang == "ts"
+                   else reap_py(text, f.code_name, inline_value))
         if new != text:
             new_text = "\r\n".join(new.split("\n")) if is_crlf else new
             if not dry_run:
