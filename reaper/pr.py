@@ -256,7 +256,7 @@ def prepare_pr(repo_root: Path, demo_app: Path, repo: str, branch: str,
                          cwd=str(ws), capture_output=True, text=True)
     if add.returncode != 0:
         _git(["remote", "set-url", "origin", src_url], ws)
-    _git(["fetch", "origin"], ws, check=False)
+    _git(["fetch", "origin", "--prune"], ws, check=False)
 
     # main: pristine baseline
     has_main = subprocess.run(["git", "rev-parse", "--quiet", "--verify",
