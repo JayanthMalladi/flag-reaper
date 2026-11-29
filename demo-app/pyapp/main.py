@@ -64,18 +64,23 @@ def create_app() -> FastAPI:
     # 1) if/else
     @app.get("/discount-banner")
     def discount_banner() -> dict:
-        return {"banner": None}
+        if flags.get("legacyDiscountBanner"):
+            return {"banner": "Spring Sale — 20% off"}
+        else:
+            return {"banner": None}
 
     # 2) ternary
     @app.get("/discount-banner/size")
     def discount_banner_size() -> dict:
-        size = "none"
+        size = "large" if flags.get("legacyDiscountBanner") else "none"
         return {"size": size}
 
     # 3) early-return
     @app.get("/discount-banner/copy")
     def discount_banner_copy() -> dict:
-        return {"copy": None}  # skip the rest when off
+        if not flags.get("legacyDiscountBanner"):
+            return {"copy": None}
+        return {"copy": "Free shipping on orders over $50"}
 
     # 1) if/else
     @app.get("/shipping")

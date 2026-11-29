@@ -61,17 +61,24 @@ export function buildShopApp(): Router {
   // ===== legacyDiscountBanner =====
   // 1) if/else
   r.get("/discount-banner", (_req: Request, res: Response) => {
-    res.json({ banner: null });
+    if (flags["legacyDiscountBanner"]) {
+      res.json({ banner: "Spring Sale — 20% off" });
+    } else {
+      res.json({ banner: null });
+    }
   });
   // 2) ternary
   r.get("/discount-banner/size", (_req: Request, res: Response) => {
-    const size = "none";
+    const size = flags["legacyDiscountBanner"] ? "large" : "none";
     res.json({ size });
   });
   // 3) early-return
   r.get("/discount-banner/copy", (_req: Request, res: Response) => {
-    res.json({ copy: null }); // skip the rest when off
-    return;
+    if (!flags["legacyDiscountBanner"]) {
+      res.json({ copy: null });
+      return;
+    }
+    res.json({ copy: "Free shipping on orders over $50" });
   });
 
   // ===== fastShipping =====

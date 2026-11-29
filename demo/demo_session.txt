@@ -9,14 +9,14 @@
 
 $ ['D:\\hermes\\toggle-wars\\flag-reaper\\.venv\\Scripts\\python.exe', '-m', 'reaper', 'scan']
 
-new_checkout_flow  ROLLED_OUT  (refs=35)  [stable 2026-11-26T08:56:32.369437+00:00 (0d)]
-dark_mode  ROLLED_OUT  (refs=31)  [stable 2026-11-26T08:56:32.410486+00:00 (0d)]
-legacy_discount_banner  DEAD  (refs=28)  [stable 2026-11-26T08:56:32.457650+00:00 (0d)]
-beta_waitlist  UNUSED  (refs=0)  [stable 2026-11-26T08:56:32.508168+00:00 (0d)]
-fast_shipping  ACTIVE  (refs=31)  [stable 2026-11-26T08:56:32.558025+00:00 (0d)]
-loyalty_points  ACTIVE  (refs=33)  [stable 2026-11-26T08:56:32.603544+00:00 (0d)]
+new_checkout_flow  ROLLED_OUT  (refs=35)  [stable 2026-11-26T08:56:32.369437+00:00 (3d)]
+dark_mode  ROLLED_OUT  (refs=31)  [stable 2026-11-26T08:56:32.410486+00:00 (3d)]
+legacy_discount_banner  DEAD  (refs=16)  [stable 2026-11-26T08:56:32.457650+00:00 (3d)]
+beta_waitlist  UNUSED  (refs=0)  [stable 2026-11-26T08:56:32.508168+00:00 (3d)]
+fast_shipping  ACTIVE  (refs=30)  [stable 2026-11-26T08:56:32.558025+00:00 (3d)]
+loyalty_points  ACTIVE  (refs=33)  [stable 2026-11-26T08:56:32.603544+00:00 (3d)]
 
-[ok in 3.4s]
+[ok in 0.7s]
 
 
 
@@ -25,38 +25,31 @@ loyalty_points  ACTIVE  (refs=33)  [stable 2026-11-26T08:56:32.603544+00:00 (0d)
 
 $ ['D:\\hermes\\toggle-wars\\flag-reaper\\.venv\\Scripts\\python.exe', '-m', 'reaper', 'reap', 'legacy_discount_banner', '--pr']
 
-reaped demo-app\pyapp\main.py
-  reaped demo-app\pyapp\tests\test_shop.py
-  reaped demo-app\src\routes.ts
-  reaped demo-app\tests\shop.test.js
-PR: https://github.com/JayanthMalladi/flag-reaper-demo-shop/pull/5
+... (test output) ...
+reaper's snapshot store, never backdated).
 
-[ok in 12.7s]
+**Code change:** the flag reference is inlined to `False` and the
+dead branch is deleted; demo-app tests were pruned of the removed branch's
+assertions. Everything else is untouched.
+
+| flag | class | days stable | refs removed | files | tests |
+| --- | --- | --- | --- | --- | --- |
+| legacy_discount_banner | DEAD | 3 | 16 | 0 | ts 17/17 / py ok |
+
+**Approval contract:** when this PR is merged, the reaper webhook archives
+`legacy_discount_banner` in Flagsmith and tags it `reaped`. The live app behaves
+exactly as before (the surviving branch's value is now hardcoded).
+ --base main failed (1): pull request create failed: GraphQL: No commits between main and reap/legacy_discount_banner (createPullRequest)
+
+[exit 1 in 11.5s]
 
 
 
 [LIVE LOOP]  Step 3: approve — a human merges the PR.
 
 
-$ ['D:\\hermes\\toggle-wars\\flag-reaper\\.venv\\Scripts\\python.exe', '-c', "print('[merge] PR #5 (reap/legacy_discount_banner) opened — waiting for CI, then a human approves (merges) the PR')"]
 
-[merge] PR #5 (reap/legacy_discount_banner) opened — waiting for CI, then a human approves (merges) the PR
-
-[ok in 0.0s]
-
-
-$ ['D:\\hermes\\toggle-wars\\flag-reaper\\.venv\\Scripts\\python.exe', '-c', "print('[ci] CI green')"]
-
-[ci] CI green
-
-[ok in 0.1s]
-
-
-$ ['gh', 'pr', 'merge', '5', '--repo', 'JayanthMalladi/flag-reaper-demo-shop', '--squash', '--subject', 'Reap legacy_discount_banner']
-
-(no output)
-
-[ok in 3.4s]
+(no open PR for this flag found — it may already be merged; re-run after restoring)
 
 
 
@@ -65,9 +58,10 @@ $ ['gh', 'pr', 'merge', '5', '--repo', 'JayanthMalladi/flag-reaper-demo-shop', '
 
 $ ['D:\\hermes\\toggle-wars\\flag-reaper\\.venv\\Scripts\\python.exe', '-m', 'reaper', 'sync']
 
+archived+tagged 'legacy_discount_banner' (feature 14, PR #8)
 archived+tagged 'legacy_discount_banner' (feature 14, PR #5)
 
-[ok in 1.2s]
+[ok in 1.4s]
 
 
 

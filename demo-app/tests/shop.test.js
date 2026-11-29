@@ -100,14 +100,17 @@ test("/theme/dark early-return: ON palette, OFF null", async () => {
 
 // =========================== legacyDiscountBanner ========================
 test("/discount-banner if/else: ON banner text, OFF null", async () => {
+  assert.deepEqual(await fetchJson(appWith({ legacyDiscountBanner: true }), "/discount-banner"), { banner: "Spring Sale — 20% off" });
   assert.deepEqual(await fetchJson(appWith({ legacyDiscountBanner: false }), "/discount-banner"), { banner: null });
 });
 
 test("/discount-banner/size ternary: ON large, OFF none", async () => {
+  assert.deepEqual(await fetchJson(appWith({ legacyDiscountBanner: true }), "/discount-banner/size"), { size: "large" });
   assert.deepEqual(await fetchJson(appWith({ legacyDiscountBanner: false }), "/discount-banner/size"), { size: "none" });
 });
 
 test("/discount-banner/copy early-return: ON copy, OFF null", async () => {
+  assert.deepEqual(await fetchJson(appWith({ legacyDiscountBanner: true }), "/discount-banner/copy"), { copy: "Free shipping on orders over $50" });
   assert.deepEqual(await fetchJson(appWith({ legacyDiscountBanner: false }), "/discount-banner/copy"), { copy: null });
 });
 

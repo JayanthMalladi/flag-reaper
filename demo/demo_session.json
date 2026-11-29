@@ -1,7 +1,7 @@
 {
  "version": 2,
  "platform": "flag-reaper",
- "timestamp": 1795717103,
+ "timestamp": 1795958555,
  "env": {},
  "dimensions": [
   90,
@@ -19,60 +19,50 @@
    "\n\n[LIVE LOOP ~90s]  Self-hosted Flagsmith + the demo shop are running. Step 1: detect \u2014 classify every flag.\n"
   ],
   [
-   3.41,
+   0.68,
    "o",
-   "new_checkout_flow  ROLLED_OUT  (refs=35)  [stable 2026-11-26T08:56:32.369437+00:00 (0d)]\ndark_mode  ROLLED_OUT  (refs=31)  [stable 2026-11-26T08:56:32.410486+00:00 (0d)]\nlegacy_discount_banner  DEAD  (refs=28)  [stable 2026-11-26T08:56:32.457650+00:00 (0d)]\nbeta_waitlist  UNUSED  (refs=0)  [stable 2026-11-26T08:56:32.508168+00:00 (0d)]\nfast_shipping  ACTIVE  (refs=31)  [stable 2026-11-26T08:56:32.558025+00:00 (0d)]\nloyalty_points  ACTIVE  (refs=33)  [stable 2026-11-26T08:56:32.603544+00:00 (0d)]\n[ok in 3.4s]\n"
+   "new_checkout_flow  ROLLED_OUT  (refs=35)  [stable 2026-11-26T08:56:32.369437+00:00 (3d)]\ndark_mode  ROLLED_OUT  (refs=31)  [stable 2026-11-26T08:56:32.410486+00:00 (3d)]\nlegacy_discount_banner  DEAD  (refs=16)  [stable 2026-11-26T08:56:32.457650+00:00 (3d)]\nbeta_waitlist  UNUSED  (refs=0)  [stable 2026-11-26T08:56:32.508168+00:00 (3d)]\nfast_shipping  ACTIVE  (refs=30)  [stable 2026-11-26T08:56:32.558025+00:00 (3d)]\nloyalty_points  ACTIVE  (refs=33)  [stable 2026-11-26T08:56:32.603544+00:00 (3d)]\n[ok in 0.7s]\n"
   ],
   [
-   3.41,
+   0.68,
    "o",
    "\n\n[LIVE LOOP]  Step 2: propose \u2014 reap a finished flag. This rewrites the dead branch out of BOTH demo shops, runs their test suites on the reaped tree, and opens a PR (private repo; archive happens on merge, not now).\n"
   ],
   [
-   16.08,
+   12.16,
    "o",
-   "reaped demo-app\\pyapp\\main.py\n  reaped demo-app\\pyapp\\tests\\test_shop.py\n  reaped demo-app\\src\\routes.ts\n  reaped demo-app\\tests\\shop.test.js\nPR: https://github.com/JayanthMalladi/flag-reaper-demo-shop/pull/5\n[ok in 12.7s]\n"
+   "... (test output) ...\nreaper's snapshot store, never backdated).\n\n**Code change:** the flag reference is inlined to `False` and the\ndead branch is deleted; demo-app tests were pruned of the removed branch's\nassertions. Everything else is untouched.\n\n| flag | class | days stable | refs removed | files | tests |\n| --- | --- | --- | --- | --- | --- |\n| legacy_discount_banner | DEAD | 3 | 16 | 0 | ts 17/17 / py ok |\n\n**Approval contract:** when this PR is merged, the reaper webhook archives\n`legacy_discount_banner` in Flagsmith and tags it `reaped`. The live app behaves\nexactly as before (the surviving branch's value is now hardcoded).\n --base main failed (1): pull request create failed: GraphQL: No commits between main and reap/legacy_discount_banner (createPullRequest)\n[exit 1 in 11.5s]\n"
   ],
   [
-   16.08,
+   12.16,
    "o",
    "\n\n[LIVE LOOP]  Step 3: approve \u2014 a human merges the PR.\n"
   ],
   [
-   16.82,
+   12.75,
    "o",
-   "[merge] PR #5 (reap/legacy_discount_banner) opened \u2014 waiting for CI, then a human approves (merges) the PR\n[ok in 0.0s]\n"
+   "\n\n(no open PR for this flag found \u2014 it may already be merged; re-run after restoring)\n"
   ],
   [
-   17.91,
-   "o",
-   "[ci] CI green\n[ok in 0.1s]\n"
-  ],
-  [
-   21.3,
-   "o",
-   "(no output)\n[ok in 3.4s]\n"
-  ],
-  [
-   21.3,
+   12.75,
    "o",
    "\n\n[LIVE LOOP]  Step 4: archive-on-merge \u2014 Flag Reaper archives the flag and tags it `reaped` in Flagsmith.\n"
   ],
   [
-   22.53,
+   14.15,
    "o",
-   "archived+tagged 'legacy_discount_banner' (feature 14, PR #5)\n[ok in 1.2s]\n"
+   "archived+tagged 'legacy_discount_banner' (feature 14, PR #8)\narchived+tagged 'legacy_discount_banner' (feature 14, PR #5)\n[ok in 1.4s]\n"
   ],
   [
-   22.53,
+   14.15,
    "o",
    "\n\n[HOW TO SELF-HOST ~20s]  One command: `docker compose up` brings up Flagsmith + the reaper report (:8010) + both demo shops, and runs the seed (org/project/environments + 6 flags, writes the git-ignored .env). From a truly fresh instance the FIRST admin must be created once in the Web UI then re-run \u2014 the seed prints exactly that. See README '30-second quick start'.\n"
   ],
   [
-   22.53,
+   14.15,
    "o",
    "\n\n[restore]  checking the demo-app tree back to the committed baseline and un-archiving the reaped flag so the demo can be recorded again (reversible PATCH \u2014 no Flagsmith data is deleted).\n"
   ]
  ],
- "timestamp_start": 1795717103.8096952
+ "timestamp_start": 1795958555.9507372
 }
