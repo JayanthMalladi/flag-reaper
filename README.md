@@ -54,7 +54,7 @@ Then, from a terminal at the repo root:
 ```bash
 flag-reaper scan                        # the 6 flags, each labelled with its class
 flag-reaper reap new_checkout_flow --pr # open a PR that removes the dead branch
-#  -> see the live example PR: https://github.com/JayanthMalladi/flag-reaper-demo-shop/pull/6
+#  -> see the live example PR: https://github.com/JayanthMalladi/flag-reaper-demo-shop/pull/7
 flag-reaper sync                        # archive + tag `reaped` the merged flag
 ```
 
