@@ -4,7 +4,7 @@
 detection are locked away. Flag Reaper gives self-hosters both, and then
 removes the dead code for you.**
 
-**Demo video:** https://www.youtube.com/watch?v=vJi1CfVK4FE
+**Demo video:** https://www.youtube.com/watch?v=MBjRI7QmUdU
 
 Flag Reaper is a free, self-hosted add-on for **open-source Flagsmith**. It
 finds flags that are *finished* — rolled out to 100% everywhere, or off
