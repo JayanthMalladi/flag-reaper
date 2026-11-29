@@ -328,6 +328,7 @@ def open_reap_pr(repo_root: Path, demo_app: Path, seeded_name: str,
                  cls_value: str, days_stable: Optional[int],
                  refs_removed: int, files_rewritten: int,
                  test_results: Dict[str, dict],
+                 private: bool = True,
                  dry_run: bool = False, draft: bool = False,
                  reason: str = "") -> str:
     """Run the full PR flow; return the PR URL (or '' on dry run).
@@ -346,7 +347,7 @@ def open_reap_pr(repo_root: Path, demo_app: Path, seeded_name: str,
             f"(ts={test_summary_compact(ts)}, py={test_summary_compact(py)})")
 
     branch = reap_branch_name(seeded_name)
-    repo = ensure_repo(repo_root, private=True)
+    repo = ensure_repo(repo_root, private=private)
     ws = prepare_pr(repo_root, demo_app, repo, branch,
                     f"Reap {seeded_name}: inline {cls_value} value, remove dead branch")
 

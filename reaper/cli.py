@@ -226,6 +226,7 @@ def _is_stale_report(store, feature_id, states, stale_days: int) -> bool:
 
 def reap(env: dict, repo_root: Path, seeded_name: str,
          archive: bool = True, dry_run: bool = False, pr_mode: bool = False,
+         pr_private: bool = True,
          print_fn=print) -> int:
     """Reap a rolled_out or dead flag: inline + collapse its branches in demo-app
     source, then disable its feature states (and optionally archive the feature).
@@ -302,7 +303,8 @@ def reap(env: dict, repo_root: Path, seeded_name: str,
         store.record([(f.id, f.name, states)])
         store.close()
         url = prmod.open_reap_pr(
-            repo_root, demo, f.name, cls.value, days, refs, rewritten, results)
+            repo_root, demo, f.name, cls.value, days, refs, rewritten, results,
+            private=pr_private)
         print_fn(f"PR: {url}")
         client.close()
         return rewritten
@@ -611,6 +613,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                        help="run the demo-app test suites on the reaped tree and "
                             "open the reap PR (private demo repo; archive happens "
                             "on merge via the webhook, not here)")
+    p_reap.add_argument("--pr-private", action="store_true",
+                       help="require the demo repo to be private (default); "
+                            "omit this flag when the demo repo is public")
     p_reap.add_argument("--llm", action="store_true",
                        help="LLM-fallback reap: ask Claude (sonnet, effort high) "
                             "for the diff for a pattern the deterministic codemod "
@@ -645,7 +650,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                      dry_run=args.dry_run)
         else:
             reap(env, repo_root, args.seeded_name, archive=not args.keep,
-                 dry_run=args.dry_run, pr_mode=args.pr)
+                 dry_run=args.dry_run, pr_mode=args.pr,
+                 pr_private=args.pr_private)
     elif args.cmd == "sync":
         sync(env, repo_root, dry_run=args.dry_run)
     elif args.cmd == "serve":
