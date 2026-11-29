@@ -4,6 +4,8 @@
 detection are locked away. Flag Reaper gives self-hosters both, and then
 removes the dead code for you.**
 
+**Demo video:** https://www.youtube.com/watch?v=vJi1CfVK4FE
+
 Flag Reaper is a free, self-hosted add-on for **open-source Flagsmith**. It
 finds flags that are *finished* — rolled out to 100% everywhere, or off
 everywhere, or never referenced in code at all — then opens a **GitHub pull
@@ -16,10 +18,9 @@ flag in Flagsmith and tag it `reaped`. Humans approve every change.
 ## The problem
 
 Feature flags are fast to add and slow to remove, so they accumulate. This is
-a real, documented pain — not a hypothetical one (sources in
-`runs/flagsmith/pains.jsonl`, cited by `record_id`):
+a real, documented pain — not a hypothetical one:
 
-- Cobi, co-founder of DevCycle, on the build-up — [j3-144]
+- Cobi, co-founder of DevCycle, on the build-up — [https://news.ycombinator.com/item?id=36295460](https://news.ycombinator.com/item?id=36295460)
   > "Most engineers with feature flagging experience are worried about the
   > build-up of stale flags and their code being filled with unnecessary
   > conditionals."

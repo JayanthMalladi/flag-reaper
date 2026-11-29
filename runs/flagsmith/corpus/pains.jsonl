@@ -1,0 +1,29 @@
+[
+  {
+    "record_id": "j3-144",
+    "source": "https://news.ycombinator.com/item?id=36295460",
+    "type": "Launch HN post",
+    "author": "Cobi (Co-Founder, DevCycle)",
+    "date": "2023-06-12",
+    "quote": "Most engineers with feature flagging experience are worried about the build-up of stale flags and their code being filled with unnecessary conditionals.",
+    "note": "Cobi's Launch HN post for DevCycle (YC W14) introducing the product and flagging stale-flag debt as the central problem."
+  },
+  {
+    "record_id": "j5_devto-45",
+    "source": "https://dev.to/featureflip-team/what-an-automated-feature-flag-removal-bot-has-to-refuse-4gfb",
+    "type": "Dev.to blog post",
+    "author": "Featureflip Team",
+    "date": "2026-09-11",
+    "quote": "The flag stays in the code because removing it means opening the file, reading the branch, deciding which arm survives, deleting the other one, and convincing yourself you did not just change behavior in production.",
+    "note": "Originally published at featureflip.io. Describes the gap between 'the platform tells you the flag is dead' and 'the code actually gets cleaned up' — exactly the gap Flag Reaper closes."
+  },
+  {
+    "record_id": "j1-184",
+    "source": "https://github.com/Flagsmith/flagsmith/issues/8705",
+    "type": "Flagsmith GitHub issue",
+    "author": "emyller",
+    "date": "2026-10-08",
+    "quote": "Today our feature flag staleness detection is rather simple: once any of a feature's versions is older than a configurable period, the feature will automatically earn a 'Stale' tag. The mechanism ignores whether the flag is being actively maintained, and the tag is never removed.",
+    "note": "Original design reference for stale detection. Closed 2026-11-16 after being consolidated internally as ENG-618."
+  }
+]
